@@ -29,7 +29,7 @@ compressed, and then encrypted.
 
 ### File formats
 
-Format 2 (`header.cc`, and the libsodium half of `crypt.cc`):
+Format 2 (`header.cc` and `crypt.cc`):
 
 * The directory's header, `srd.header`, holds the Argon2id costs and a
   random salt.  It's written when the first format 2 database in the
@@ -40,10 +40,10 @@ Format 2 (`header.cc`, and the libsodium half of `crypt.cc`):
   (except in test mode), so a header planted before a database is
   created can't make guessing cheap.  If the header goes missing (by
   a partial sync or restore, say) while a root remains, srd says so
-  (unless the password opens a format 1 database there) and refuses
-  to create a database:  a new header's salt could replace the lost
-  one in a sync, leaving every database in the directory unreadable.
-  A root is recognised by its name, 64 hex digits.
+  and refuses to create a database:  a new header's salt could
+  replace the lost one in a sync, leaving every database in the
+  directory unreadable.  A root is recognised by its name, 64 hex
+  digits.
 
 * Argon2id turns the passphrase and salt into a master key, from which
   `crypto_kdf` derives an encryption key and a root-naming key.  The
@@ -74,18 +74,30 @@ Format 2 (`header.cc`, and the libsodium half of `crypt.cc`):
   Hiding that would mean padding files or rewriting more of them on
   each edit.
 
-Format 1, still read so that old databases can be converted:  the key
-is 50 rounds of unsalted SHA-256 of the passphrase (in test mode, the
-passphrase itself), the root's name is 30 more rounds, and files are
-AES-128-CBC with a fixed IV and no MAC.
+Format 1, retired in December 2026 and no longer read:  the key was
+50 rounds of unsalted SHA-256 of the passphrase, the root's name 30
+more rounds, and files AES-128-CBC with a fixed IV and no MAC.
+README.md says how to convert with an older srd, by changing the
+password:  there was deliberately no way to convert and keep the
+password, which old copies of the format 1 files would make cheap to
+guess.
 
-To open a database, srd tries format 2 if the directory has a header,
-then format 1.  New databases, including those made by a password
-change, are always format 2, so changing the password converts a
-format 1 database.  There's deliberately no way to convert and keep
-the password, which old copies of the format 1 files would make cheap
-to guess.  `test.d/format1-db.tgz` is a small format 1 database, made
-by srd before format 2, for testing the conversion.
+srd doesn't derive format 1 names any more, so it can't recognise a
+format 1 database by its password.  Instead, it looks at a directory
+that has record files but no header.  Every format 2 database writes
+the header before its first file, so those files are either format
+1's or a format 2 database's whose header has been lost (by a partial
+sync or restore, say).  Records in the two formats are named alike,
+but a format 2 root's name is 64 hex digits, which no format 1 name
+can be.  So with a root, srd reports a lost header; with records
+only, it reports that they are format 1's or have lost their header.
+Either way it refuses to create a database there:  the new header's
+salt could replace a lost one in a sync, leaving the existing
+databases unreadable.  It also refuses if it can't list the
+directory, rather than assume it's empty.  `test.d/format1-db.tgz`,
+a small format 1 database made by srd before format 2, tests this.
+`test.d/regression-db.tgz` was made in format 1 and converted by a
+password change.
 
 ## Design criteria
 
@@ -176,6 +188,13 @@ srd, `test_editor.sh` or `test.d/`.
 The stamps don't notice other changes, such as an upgraded library
 or different build flags (`OPTIMIZE`, `EXTRA_FLAGS`), so run `make
 clean` first after one; it removes them.
+
+Test mode names the database directory after `LOGNAME`, and `make
+test` gives each unit test its own (`srd-test-0000-unit-root_test`,
+...):  some leave records without a header behind, and srd won't
+create a database beside those.  Run a unit test by hand with a
+`LOGNAME` of its own too, or run `make clean-test` before the
+end-to-end tests.
 
 `make test-sanitize` runs the same tests with AddressSanitizer and
 UndefinedBehaviorSanitizer.

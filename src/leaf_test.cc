@@ -85,9 +85,9 @@ int test_leaf_with(const string message, const KeyPtr &db_key) {
     ret++;
   }
 
-  // A format 2 leaf is bound to its name:  a copy under another name
-  // doesn't decrypt.
-  if (Key::Format2 == db_key->format()) {
+  // A leaf is bound to its name:  a copy under another name doesn't
+  // decrypt.
+  {
     Leaf copy(db_key, base_name + "-copy", dir_name, false);
     copy.file_contents(second_leaf.file_contents());
     try {
@@ -116,13 +116,9 @@ int test_leaf_with(const string message, const KeyPtr &db_key) {
 }
 
 int test_leaf(const string message) {
-  KeyPtr format1_key = make_shared<const Key>(
-      Key::Format1, message_digest(message_digest(message)));
-  KeyPtr format2_key = make_shared<const Key>(
-      Key::Format2, derive_subkey(derive_master_key(message, new_kdf_params()),
-                                  EncryptionSubkey));
-  return test_leaf_with(message, format1_key) +
-         test_leaf_with(message, format2_key);
+  KeyPtr db_key = make_shared<const Key>(derive_subkey(
+      derive_master_key(message, new_kdf_params()), EncryptionSubkey));
+  return test_leaf_with(message, db_key);
 }
 }
 

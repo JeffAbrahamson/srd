@@ -56,22 +56,6 @@ std::string message_digest(std::string_view message,
 // Return a (not necessarily human readable) string of random bits.
 std::string pseudo_random_string(int length);
 
-// Crypto++ is documented at http://www.cryptopp.com/
-// and http://www.cryptopp.com/fom-serve/cache/1.html
-// and http://www.cryptopp.com/wiki/FAQ
-
-/*
-  Format 1 encryption:  AES-128-CBC keyed by (a prefix of) password,
-  with an IV derived from it.  Kept only to read and convert old
-  databases.
-*/
-std::string format1_encrypt(const std::string &plain_message,
-                            std::string_view password);
-std::string format1_decrypt(const std::string &cipher_message,
-                            std::string_view password);
-// The format 1 password for a passphrase.
-std::string format1_password(const std::string &passphrase);
-
 /*
   Format 2 primitives, built on libsodium.
 
@@ -124,9 +108,8 @@ std::string aead_decrypt(const std::string &cipher_text, std::string_view key,
 /*
   The key to one database's files, shared by its root and leaves.
 
-  A format 2 key is the encryption subkey, and the file's context
-  (role and name) is authenticated.  A format 1 key is the legacy
-  password string; it ignores the context.
+  The key is the encryption subkey, and the file's context (role and
+  name) is authenticated.
 
   The secret lives in memory from sodium_malloc():  locked so it
   can't be swapped out, guarded against overruns, read-only once set,
@@ -137,14 +120,11 @@ std::string aead_decrypt(const std::string &cipher_text, std::string_view key,
 */
 class Key {
 public:
-  enum Format { Format1 = 1, Format2 = 2 };
-
-  Key(Format format, std::string_view secret);
+  explicit Key(std::string_view secret);
   ~Key();
   Key(const Key &) = delete;
   Key &operator=(const Key &) = delete;
 
-  Format format() const { return m_format; }
   std::string encrypt(const std::string &plain_text,
                       const std::string &context) const;
   std::string decrypt(const std::string &cipher_text,
@@ -155,7 +135,6 @@ public:
 private:
   std::string_view secret() const;
 
-  const Format m_format;
   unsigned char *m_secret;
   const size_t m_size;
 };
@@ -594,7 +573,6 @@ private:
   void find_key(const std::string &passphrase);
   void create_key(const std::string &passphrase);
   void use_format2(const std::string &passphrase, const KdfParams &params);
-  void use_format1(const std::string &passphrase);
 
   // Data members
   KeyPtr db_key;

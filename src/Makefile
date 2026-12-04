@@ -93,7 +93,7 @@ END_TO_END_TESTS =		\
 	test-delete.sh		\
 	test-binary.sh		\
 	test-format.sh		\
-	test-upgrade.sh		\
+	test-format1.sh		\
 	test-key-change.sh	\
 	test-readonly.sh	\
 	test-edit.sh		\
@@ -131,8 +131,11 @@ $(call chain,$(END_TO_END_STAMPS))
 .PHONY : test test-sanitize clean clean-test
 test : srd $(UNIT_STAMPS) $(END_TO_END_STAMPS)
 
+# Each unit test works in a directory of its own (test mode names it
+# after LOGNAME):  some leave records without a header behind, and srd
+# won't create a database beside those.
 $(UNIT_STAMPS) : %.passed : %
-	./$<
+	LOGNAME=unit-$* ./$<
 	touch $@
 
 $(END_TO_END_STAMPS) : %.passed : % $(END_TO_END_INPUTS)

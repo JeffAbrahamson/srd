@@ -33,7 +33,6 @@ using namespace std;
 namespace {
 
 int test_message_digest(const string message);
-int test_encryption(const string message);
 int test_lengths();
 
 /*
@@ -62,25 +61,6 @@ int test_message_digest(const string message) {
   cout << "Message digest test failed.  Message=\"" << safe_message << "\""
        << endl;
   return 1; // failed
-}
-
-/*
-  Return the number of errors that occur.  Return true if an
-  error occurs, false otherwise.
-*/
-int test_encryption(const string message) {
-  int ret = 0;
-  string password(message_digest(message, false));
-  string cipher_text = format1_encrypt(message, password);
-  string plain_text = format1_decrypt(cipher_text, password);
-  if (cipher_text == message) {
-    cout << "Encryption did not change message!" << endl;
-    ret++;
-  }
-  if (message == plain_text)
-    return ret;
-  cout << "Decryption did not restore message!" << endl;
-  return ret + 1;
 }
 
 /*
@@ -269,26 +249,16 @@ int test_aead(const string message) {
 int test_keys() {
   int errors = 0;
   const string message("The murmuring pines and the hemlocks");
-  string password = message_digest("pw");
-  Key format1_key(Key::Format1, password);
-  if (format1_key.decrypt(format1_encrypt(message, password), "ignored") !=
-          message ||
-      format1_decrypt(format1_key.encrypt(message, "ignored"), password) !=
-          message) {
-    cout << "Format 1 key doesn't match format1_encrypt()." << endl;
-    errors++;
-  }
   string secret = derive_subkey(derive_master_key("pw", new_kdf_params()),
                                 EncryptionSubkey);
-  Key format2_key(Key::Format2, secret);
-  if (aead_decrypt(format2_key.encrypt(message, "c"), secret, "c") !=
-          message ||
-      format2_key.decrypt(aead_encrypt(message, secret, "c"), "c") != message) {
-    cout << "Format 2 key doesn't match aead_encrypt()." << endl;
+  Key key(secret);
+  if (aead_decrypt(key.encrypt(message, "c"), secret, "c") != message ||
+      key.decrypt(aead_encrypt(message, secret, "c"), "c") != message) {
+    cout << "Key doesn't match aead_encrypt()." << endl;
     errors++;
   }
   try {
-    Key empty(Key::Format2, "");
+    Key empty("");
     cout << "Made an empty key." << endl;
     errors++;
   } catch (const logic_error &) {
@@ -306,7 +276,6 @@ int main() {
   int err_count = 0;
   vector_string messages = test_text();
   err_count = count_if(messages.begin(), messages.end(), test_message_digest);
-  err_count += count_if(messages.begin(), messages.end(), test_encryption);
   err_count += test_lengths();
   err_count += test_kdf();
   err_count += test_subkeys();

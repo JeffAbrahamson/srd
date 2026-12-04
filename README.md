@@ -12,9 +12,8 @@ There's a library if you want to use the code in another context with
 minimal hacking.
 
 *srd changed file format in November 2026, to stronger encryption
- and password hashing.  It still reads the old format, and says so
- when it does; change the password (`srd --passwd`) to convert.  See
- below.*
+ and password hashing.  Since December 2026 it no longer reads the
+ old format; an older srd converts.  See below.*
 
 *srd changed file format in May 2015.  See below if this affects you.
  You will know it affects you because you can't read your srd files
@@ -174,12 +173,24 @@ without a salt, named the index file after that hash (so a directory
 listing was enough to test password guesses), and didn't detect
 changes to files.
 
-srd still reads format 1 databases, and prints a note when it does.
-To convert one, change its password:
+Since December 2026, srd no longer reads format 1.  Given a
+directory of format 1 files and no `srd.header` (that is, where no
+format 2 database has been made), it says so, and won't create a
+database there.  Once a directory has a header, srd can't tell a
+format 1 database from a wrong password, and says only "Root doesn't
+exist.  (Incorrect password?)"  Don't create a database there with a
+format 1 database's password before converting it:  the older srd
+would then find the new, empty database instead of the format 1 one.
+
+To convert a format 1 database, build srd as of commit `d739b6f`
+("Protect a directory whose header is lost"), the last that reads
+format 1, and with it change the password:
 
 ```
 srd --passwd
 ```
+
+Then go back to the current srd.
 
 srd converts only by changing the password, never keeping it:  copies
 of the format 1 files may outlive the conversion, in backups, in a
@@ -190,3 +201,7 @@ converted database too.
 The conversion writes the new database before removing the old one.
 If you use the database on several machines, convert on one and let
 the change sync; an older srd can't read format 2.
+
+Once converted, delete old copies of the format 1 files where you
+can:  in backups, sync history and other machines.  Each one stays
+open to cheap password guessing, and so do the records it holds.

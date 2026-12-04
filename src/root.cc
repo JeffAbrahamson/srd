@@ -40,7 +40,7 @@ using namespace std;
   that the directory may be computed based on app (or library) policy.
 
   The name of the root node must be determinable solely by the
-  passphrase (and, in format 2, the directory's header).
+  passphrase and the directory's header.
 */
 Root::Root(const string &passphrase, const string dir_name, const bool create)
     : modified(false), valid(true), persisted(false) {
@@ -71,12 +71,18 @@ const string already_exists_message(
     "a database identified by this password already exists.");
 
 /*
-  Whether a directory without a header holds a format 2 root, whose
-  name is 64 hex digits.  Every format 2 database writes the header
-  before its first file, so the header has been lost (by a partial
-  sync or restore, say).
+  What a directory without a header holds.  Every format 2 database
+  writes the header before its first file, so record files without
+  one are format 1's, or a format 2 database's whose header was lost
+  (a partial sync or restore, say).  Format 2 records are named like
+  format 1's files (base64 of a SHA-256 hash:  44 characters, the last
+  '='), but a format 2 root is named with 64 hex digits.  Other files,
+  in a directory chosen with --database-dir, say, aren't counted.
 */
-bool holds_headerless_root(const string &dir) {
+enum class Headerless { Empty, Records, Root };
+
+Headerless headerless_contents(const string &dir) {
+  Headerless contents = Headerless::Empty;
   error_code ec;
   filesystem::directory_iterator it(dir, ec);
   // Failing open here would let a database be created beside one
@@ -86,78 +92,75 @@ bool holds_headerless_root(const string &dir) {
                         "\":  " + ec.message()));
   for (const auto &entry : it) {
     const string name = entry.path().filename().string();
-    if (64 == name.size() && ranges::all_of(name, [](char c) {
-          return isascii(c) && (isdigit(c) || ('a' <= c && c <= 'f'));
+    if (!is_safe_file_name(name))
+      continue;
+    if (44 == name.size() && '=' == name.back())
+      contents = Headerless::Records;
+    else if (64 == name.size() && ranges::all_of(name, [](char c) {
+          return isdigit(c) || ('a' <= c && c <= 'f');
         }))
-      return true;
+      return Headerless::Root;
   }
-  return false;
+  return contents;
 }
 
-const string lost_header_message(
-    "This directory holds an srd database, but its header (srd.header) "
-    "is missing, and without it no password opens the database.  "
-    "Restore srd.header from a backup or another machine.");
-
 /*
-  Format 1:  the root's name is 30 more hashes of the password.
+  Throw if a directory without a header holds a root or records.
+  Creating a database there would write a new header, with a new
+  salt, which could replace a lost one in a sync and leave the
+  existing databases unreadable.
 */
-string format1_root_name(const string &password) {
-  string base_name(password);
-  for (int i = 0; i < 30; i++)
-    base_name = message_digest(base_name, true);
-  return base_name;
+void check_headerless(const string &dir) {
+  switch (headerless_contents(dir)) {
+  case Headerless::Root:
+    throw(runtime_error(
+        "This directory holds an srd database, but its header "
+        "(srd.header) is missing, and without it no password opens the "
+        "database.  Restore srd.header from a backup or another "
+        "machine."));
+  case Headerless::Records:
+    throw(runtime_error(
+        "This directory holds record files but no header (srd.header).  "
+        "Either they are in srd's old format (format 1), which this srd "
+        "no longer reads (see \"File format conversion\" in README.md), "
+        "or they belong to a database whose header is missing:  restore "
+        "srd.header from a backup or another machine."));
+  case Headerless::Empty:
+    break;
+  }
 }
 }
 
 /*
-  Find the database that passphrase names:  format 2 if the directory
-  has a header, else (or failing that) format 1.  Set our key and
-  name, or throw if there's no such database.
+  Find the database that passphrase names.  Set our key and name, or
+  throw if there's no such database.
 */
 void Root::find_key(const string &passphrase) {
   Header header(dirname());
-  string header_error;
-  const bool had_header = header.exists();
-  if (had_header) {
+  if (!header.exists()) {
     try {
-      use_format2(passphrase, header.params());
-      if (exists())
-        return;
-    } catch (const runtime_error &e) {
-      // A bad header mustn't hide format 1 databases beside it.
-      header_error = e.what();
+      check_headerless(dirname());
+    } catch (const runtime_error &) {
+      // Unless another srd has just created the header, and a
+      // database with it:  the header comes before any other file.
+      if (!header.exists())
+        throw;
     }
+    if (!header.exists())
+      throw(runtime_error("Root doesn't exist.  (Incorrect password?)"));
   }
-  use_format1(passphrase);
-  if (exists()) {
-    // Converting must change the passphrase:  copies of the old files
-    // (in backups or a sync service's history) make it cheap to
-    // guess, and would then open the converted database too.
-    cerr << "Note:  this database is in srd's old, weaker format.  "
-            "Change its password (srd --passwd) to convert it."
-         << endl;
+  use_format2(passphrase, header.params());
+  if (exists())
     return;
-  }
   db_key.reset();
-  if (!header_error.empty())
-    throw(runtime_error(header_error));
-  // List before checking the header again:  another srd creating a
-  // database writes the header before its root.
-  if (!had_header && holds_headerless_root(dirname()) && !header.exists())
-    throw(runtime_error(lost_header_message));
   throw(runtime_error("Root doesn't exist.  (Incorrect password?)"));
 }
 
 /*
-  Set our key and name for a new format 2 database, creating the
-  directory's header if need be.  Throw if passphrase already names a
-  database, in either format.
+  Set our key and name for a new database, creating the directory's
+  header if need be.  Throw if passphrase already names a database.
 */
 void Root::create_key(const string &passphrase) {
-  use_format1(passphrase);
-  if (exists())
-    throw(runtime_error(already_exists_message));
   Header header(dirname());
   const bool had_header = header.exists();
   if (had_header) {
@@ -170,12 +173,14 @@ void Root::create_key(const string &passphrase) {
   if (mode(ReadOnly))
     throw(runtime_error("Refusing to create new root node while read-only."));
   if (!had_header) {
-    // A new header has a new salt, and could replace the lost one in
-    // a sync, leaving the existing databases unreadable.  (Unless
-    // another srd has just created the header, and a database with
-    // it:  the header comes before any other file.)
-    if (holds_headerless_root(dirname()) && !header.exists())
-      throw(runtime_error(lost_header_message));
+    try {
+      check_headerless(dirname());
+    } catch (const runtime_error &) {
+      // Unless another srd has just created the header, and a
+      // database with it:  the header comes before any other file.
+      if (!header.exists())
+        throw;
+    }
     // Another srd may have created the header meanwhile, perhaps
     // along with this database.
     use_format2(passphrase, header.params_or_create());
@@ -193,20 +198,10 @@ void Root::use_format2(const string &passphrase, const KdfParams &params) {
   string name_key = derive_subkey(master_key, RootNameSubkey);
   string encryption_key = derive_subkey(master_key, EncryptionSubkey);
   basename(keyed_hash(name_key, "root"));
-  db_key = make_shared<const Key>(Key::Format2, encryption_key);
+  db_key = make_shared<const Key>(encryption_key);
   explicit_bzero(master_key.data(), master_key.size());
   explicit_bzero(name_key.data(), name_key.size());
   explicit_bzero(encryption_key.data(), encryption_key.size());
-}
-
-/*
-  Format 1:  the password is the key.
-*/
-void Root::use_format1(const string &passphrase) {
-  string password = format1_password(passphrase);
-  basename(format1_root_name(password));
-  db_key = make_shared<const Key>(Key::Format1, password);
-  explicit_bzero(password.data(), password.size());
 }
 
 /*
@@ -238,9 +233,9 @@ void Root::load() {
     cerr << "Failed to deserialize root." << endl;
     throw(runtime_error("Failed to deserialize root"));
   }
-  // The root is authenticated in format 2 but not in format 1, so
-  // don't let it name files outside the database directory, or the
-  // header and temporary files inside it.
+  // The root is authenticated, but as defence in depth, don't let it
+  // name files outside the database directory, or the header and
+  // temporary files inside it.
   for (const auto &key : root_data.keys())
     if (!is_safe_file_name(key.proxy_name()))
       throw(runtime_error("The index holds an invalid record file name.  "
@@ -397,9 +392,6 @@ void Root::rm_leaf(const string &proxy_key) {
   The old root goes before its leaves so that an interruption leaves
   at worst some unreferenced leaf files, never an old root that
   refers to missing leaves.
-
-  New databases are always format 2, so this is also how a format 1
-  database is converted.
 
   Return the new root.  Will throw runtime_error if the new password
   generates an existing root object.

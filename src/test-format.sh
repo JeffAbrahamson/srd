@@ -1,14 +1,12 @@
 #!/bin/bash
 
-# Test format 2 databases (srd.header, Argon2id, XChaCha20-Poly1305)
-# and their coexistence with a format 1 database in one directory.
+# Test the database format (srd.header, Argon2id, XChaCha20-Poly1305).
 
-old_pass=binary-regression-test-db
 pass=$(date +%s.%N)
 tmp_file=test_$pass
 echo setting pass=$pass
 export EDITOR=./test_editor.sh
-export LOGNAME=jeff		# Names the regression database's directory.
+export LOGNAME=format
 db_dir=srd-test-0000-$LOGNAME
 
 fail() {
@@ -25,43 +23,29 @@ open(sys.argv[1], "wb").write(data)' "$1"
 }
 
 make clean-test
-tar xzf test.d/regression-db.tgz
-[ ! -e $db_dir/srd.header ] || fail "The format 1 database has a header."
-old_keys=$(./srd -T $old_pass -k '' | md5sum)
 
-# Creating a format 2 database beside it creates the header.
+# Creating the first database creates the header.
 printf '[k]\nv\n' | ./srd -T $pass --create -e > /dev/null ||
-    fail "Creating a format 2 database failed."
+    fail "Creating a database failed."
 [ -s $db_dir/srd.header ] || fail "Creating a database made no header."
 printf '[k2]\nv2\n' | ./srd -T $pass -e > /dev/null || fail "Adding failed."
 [ "$(./srd -T $pass -E k)" = "$(printf '[k]\n  v')" ] ||
-    fail "Format 2 record didn't read back."
+    fail "Record didn't read back."
 
-# The format 2 root's name is 64 hex digits, unrelated to the
-# format 1 naming scheme.
+# The root's name is 64 hex digits.
 root=$(ls $db_dir | grep -E '^[0-9a-f]{64}$')
 [ 1 = $(echo "$root" | grep -c .) ] ||
-    fail "Expected one format 2 root, found:  $root"
+    fail "Expected one root, found:  $root"
 
 # Nothing else has changed since the header was made, so these are
-# the format 2 database's records.
+# the database's records.
 leaves=($(find $db_dir -type f -newer $db_dir/srd.header \
 	       ! -name lock ! -name srd.header ! -name "$root"))
 [ 2 = ${#leaves[@]} ] || fail "Expected two records, found:  ${leaves[*]}"
 
-# The format 1 database is unaffected, and stays format 1 when changed.
-[ "$(./srd -T $old_pass -k '' | md5sum)" = "$old_keys" ] ||
-    fail "The format 1 database changed."
-printf '[added]\nx\n' | ./srd -T $old_pass -e > /dev/null ||
-    fail "Adding to the format 1 database failed."
-./srd -T $old_pass --validate > /dev/null ||
-    fail "The format 1 database didn't validate."
-
-# Neither database may be created again.
-./srd -T $old_pass --create -m '' > /dev/null 2>&1 &&
-    fail "Created a database over a format 1 database."
+# The database may not be created again.
 ./srd -T $pass --create -m '' > /dev/null 2>&1 &&
-    fail "Created a database over a format 2 database."
+    fail "Created a database over an existing one."
 
 # Copying one record's file over another's is detected.
 cp ${leaves[0]} $tmp_file
@@ -79,13 +63,11 @@ results=$(./srd -T $pass -E k 2>&1) && fail "Opened with a changed salt."
 [ "$results" = "srd:  Root doesn't exist.  (Incorrect password?)" ] ||
     fail "Changed salt:  unexpected output:  $results"
 
-# A damaged header is reported, and doesn't hide format 1 databases.
+# A damaged header is reported.
 head -c 10 $tmp_file > $db_dir/srd.header
 results=$(./srd -T $pass -E k 2>&1) && fail "Opened with a damaged header."
 echo "$results" | grep -q "header (srd.header) is damaged" ||
     fail "Damaged header:  unexpected output:  $results"
-./srd -T $old_pass --validate > /dev/null ||
-    fail "A damaged header hid the format 1 database."
 cp $tmp_file $db_dir/srd.header
 ./srd -T $pass --validate > /dev/null ||
     fail "The restored header didn't work."
@@ -94,8 +76,6 @@ cp $tmp_file $db_dir/srd.header
 # created until it's back:  a new header would have a new salt.
 lost="This directory holds an srd database, but its header (srd.header) is missing, and without it no password opens the database.  Restore srd.header from a backup or another machine."
 mv $db_dir/srd.header $tmp_file
-./srd -T $old_pass --validate > /dev/null 2>&1 ||
-    fail "A missing header hid the format 1 database."
 results=$(./srd -T $pass -E k 2>&1) && fail "Opened without a header."
 [ "$results" = "srd:  $lost" ] ||
     fail "Missing header:  unexpected output:  $results"
@@ -104,6 +84,17 @@ results=$(./srd -T other-$pass --create -m '' 2>&1) &&
 [ "$results" = "Failed to create new database:  $lost" ] ||
     fail "Create without header:  unexpected output:  $results"
 [ ! -e $db_dir/srd.header ] || fail "Made a header while one was missing."
+
+# Without the root as well, the records can't be told from format 1's,
+# and still no database may be created.
+mv $db_dir/$root $tmp_file.root
+results=$(./srd -T $pass -E k 2>&1) && fail "Opened without header or root."
+echo "$results" | grep -q "holds record files but no header" ||
+    fail "Missing header and root:  unexpected output:  $results"
+./srd -T other-$pass --create -m '' > /dev/null 2>&1 &&
+    fail "Created a database beside headerless records."
+[ ! -e $db_dir/srd.header ] || fail "Made a header beside headerless records."
+mv $tmp_file.root $db_dir/$root
 mv $tmp_file $db_dir/srd.header
 ./srd -T $pass --validate > /dev/null ||
     fail "The returned header didn't work."

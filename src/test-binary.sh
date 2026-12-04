@@ -3,7 +3,10 @@
 # Test that a database we have previously written is still readable
 # and produces the results we expect.
 
-pass=binary-regression-test-db
+# The database was made in format 1 with the password
+# binary-regression-test-db, then converted by srd --passwd, which in
+# test mode appends a 2.
+pass=binary-regression-test-db2
 tmp_file=test_$pass
 echo setting pass=$pass
 export EDITOR=./test_editor.sh
