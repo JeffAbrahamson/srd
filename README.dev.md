@@ -99,6 +99,62 @@ a small format 1 database made by srd before format 2, tests this.
 `test.d/regression-db.tgz` was made in format 1 and converted by a
 password change.
 
+### Against quantum computers
+
+srd uses only symmetric cryptography:  Argon2id, BLAKE2b (in
+`crypto_kdf` and the keyed hashes) and XChaCha20-Poly1305, with
+libsodium's random numbers for salts and nonces; SHA-256 for record
+file names; and Crypto++'s random numbers for those names and the
+checksum key.  It has no public-key algorithm (RSA, X25519, Ed25519),
+which is what Shor's algorithm breaks.  So a copy of a database taken
+today doesn't become readable because of quantum computers ("harvest
+now, decrypt later"), which matters because sync services and backups
+keep copies for years.
+
+Grover's algorithm speeds up brute-force search, at best
+quadratically, so a 256-bit key keeps about 128 bits of security, and
+the speed-up shrinks when the search is split across machines.  Every
+key, and every keyed hash's output, is 256 bits.  The Poly1305 tag
+and the Argon2id salt are 128 bits, which is enough:  a tag can't be
+tested offline without its key, and a salt need only be unique.
+Nonces are 192 bits and random, so they won't repeat by chance, and
+an attacker can't search for a repeat, quantum computer or not.
+
+The passphrase is the weak point.  Anyone with a copy of the
+directory can test guesses offline, each at the cost of one Argon2id.
+In principle Grover needs only the square root of the number of
+guesses, but each step would run a memory-hard hash (256 MiB at srd's
+default cost) inside a quantum computer, far beyond any foreseeable
+machine.  Classical guessing of weak passphrases is the real threat,
+now and later; passphrase strength and the Argon2id cost are the
+margin.
+
+When changing srd's cryptography:
+
+* Keep every key and keyed hash 256 bits, and nonces 192.
+
+* Don't add post-quantum algorithms for their own sake.  With no key
+  exchange or signatures, they would protect nothing and add code to
+  audit.  A purely symmetric addition, such as a key file mixed into
+  the key derivation, needs none (though, under the design criteria,
+  it would have to travel with the user, like the passphrase).  A
+  hardware token is not purely symmetric:  FIDO2's hmac-secret, for
+  instance, is delivered over an ECDH (P-256) channel, so a recorded
+  exchange, over Bluetooth, NFC or a phone relay especially, is a
+  target for a quantum computer.
+
+* If srd ever does something whose security rests on a public-key
+  algorithm, such as sharing records with another person, make it
+  hybrid from the start:  a classical algorithm and a post-quantum one
+  together, so that breaking one isn't enough.  For key exchange, use
+  X25519 with ML-KEM-768 (FIPS 203), joined by a vetted combiner such
+  as X-Wing's, not an ad hoc one; a classical key exchange alone
+  would let ciphertext recorded today be read once a quantum computer
+  can break it.  For signatures, use Ed25519 with ML-DSA-65 (FIPS
+  204); there the risk is forgery once such a computer exists.
+  Introduce such a feature as a new format, with its own file magic
+  and header version, rather than changing format 2.
+
 ## Design criteria
 
 Two properties shape the on-disk format.  Changes to the format
