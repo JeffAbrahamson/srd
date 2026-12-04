@@ -90,5 +90,38 @@ cp $tmp_file $db_dir/srd.header
 ./srd -T $pass --validate > /dev/null ||
     fail "The restored header didn't work."
 
+# A missing header is reported as such, and no database may be
+# created until it's back:  a new header would have a new salt.
+lost="This directory holds an srd database, but its header (srd.header) is missing, and without it no password opens the database.  Restore srd.header from a backup or another machine."
+mv $db_dir/srd.header $tmp_file
+./srd -T $old_pass --validate > /dev/null 2>&1 ||
+    fail "A missing header hid the format 1 database."
+results=$(./srd -T $pass -E k 2>&1) && fail "Opened without a header."
+[ "$results" = "srd:  $lost" ] ||
+    fail "Missing header:  unexpected output:  $results"
+results=$(./srd -T other-$pass --create -m '' 2>&1) &&
+    fail "Created a database while the header was missing."
+[ "$results" = "Failed to create new database:  $lost" ] ||
+    fail "Create without header:  unexpected output:  $results"
+[ ! -e $db_dir/srd.header ] || fail "Made a header while one was missing."
+mv $tmp_file $db_dir/srd.header
+./srd -T $pass --validate > /dev/null ||
+    fail "The returned header didn't work."
+
+# A directory that can't be listed can't be checked, so nothing may be
+# created in it.
+unlistable=srd-test-0000-$LOGNAME-unlistable
+mkdir -m 300 $unlistable
+results=$(LOGNAME=$LOGNAME-unlistable ./srd -T $pass --create -m '' 2>&1)
+status=$?
+# Before anything can fail:  clean-test can't remove it otherwise.
+chmod 700 $unlistable
+[ 0 != $status ] ||
+    fail "Created a database in a directory that can't be listed."
+echo "$results" | grep -q "Failed to list the database directory" ||
+    fail "Unlistable directory:  unexpected output:  $results"
+[ ! -e $unlistable/srd.header ] ||
+    fail "Made a header in an unlistable directory."
+
 rm $tmp_file
 make clean-test

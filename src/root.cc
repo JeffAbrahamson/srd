@@ -18,6 +18,7 @@
 */
 
 #include <algorithm>
+#include <filesystem>
 #include <functional>
 #include <stdlib.h>
 #include <string.h>
@@ -67,7 +68,36 @@ Root::Root(const string &passphrase, const string dir_name, const bool create)
 
 namespace {
 const string already_exists_message(
-    "A database identified by this password already exists.");
+    "a database identified by this password already exists.");
+
+/*
+  Whether a directory without a header holds a format 2 root, whose
+  name is 64 hex digits.  Every format 2 database writes the header
+  before its first file, so the header has been lost (by a partial
+  sync or restore, say).
+*/
+bool holds_headerless_root(const string &dir) {
+  error_code ec;
+  filesystem::directory_iterator it(dir, ec);
+  // Failing open here would let a database be created beside one
+  // whose header is lost.
+  if (ec)
+    throw(runtime_error("Failed to list the database directory \"" + dir +
+                        "\":  " + ec.message()));
+  for (const auto &entry : it) {
+    const string name = entry.path().filename().string();
+    if (64 == name.size() && ranges::all_of(name, [](char c) {
+          return isascii(c) && (isdigit(c) || ('a' <= c && c <= 'f'));
+        }))
+      return true;
+  }
+  return false;
+}
+
+const string lost_header_message(
+    "This directory holds an srd database, but its header (srd.header) "
+    "is missing, and without it no password opens the database.  "
+    "Restore srd.header from a backup or another machine.");
 
 /*
   Format 1:  the root's name is 30 more hashes of the password.
@@ -88,7 +118,8 @@ string format1_root_name(const string &password) {
 void Root::find_key(const string &passphrase) {
   Header header(dirname());
   string header_error;
-  if (header.exists()) {
+  const bool had_header = header.exists();
+  if (had_header) {
     try {
       use_format2(passphrase, header.params());
       if (exists())
@@ -111,6 +142,10 @@ void Root::find_key(const string &passphrase) {
   db_key.reset();
   if (!header_error.empty())
     throw(runtime_error(header_error));
+  // List before checking the header again:  another srd creating a
+  // database writes the header before its root.
+  if (!had_header && holds_headerless_root(dirname()) && !header.exists())
+    throw(runtime_error(lost_header_message));
   throw(runtime_error("Root doesn't exist.  (Incorrect password?)"));
 }
 
@@ -135,6 +170,12 @@ void Root::create_key(const string &passphrase) {
   if (mode(ReadOnly))
     throw(runtime_error("Refusing to create new root node while read-only."));
   if (!had_header) {
+    // A new header has a new salt, and could replace the lost one in
+    // a sync, leaving the existing databases unreadable.  (Unless
+    // another srd has just created the header, and a database with
+    // it:  the header comes before any other file.)
+    if (holds_headerless_root(dirname()) && !header.exists())
+      throw(runtime_error(lost_header_message));
     // Another srd may have created the header meanwhile, perhaps
     // along with this database.
     use_format2(passphrase, header.params_or_create());

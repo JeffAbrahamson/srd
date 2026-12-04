@@ -848,11 +848,7 @@ bool do_create(const string &password) {
     // Will fail if root already exists.
     root = make_unique<Root>(password, "", true);
   } catch (const runtime_error& e) {
-    cerr << "Failed to create new database:  a database identified by this "
-            "password already exists."
-         << endl;
-    if (mode(Verbose))
-      cerr << "  ==> " << e.what() << endl;
+    cerr << "Failed to create new database:  " << e.what() << endl;
     return 1;
   }
   root->commit();

@@ -38,7 +38,12 @@ Format 2 (`header.cc`, and the libsodium half of `crypt.cc`):
   changing it changes every key derived from it, so no root can be
   found.  srd refuses costs below libsodium's "interactive" level
   (except in test mode), so a header planted before a database is
-  created can't make guessing cheap.
+  created can't make guessing cheap.  If the header goes missing (by
+  a partial sync or restore, say) while a root remains, srd says so
+  (unless the password opens a format 1 database there) and refuses
+  to create a database:  a new header's salt could replace the lost
+  one in a sync, leaving every database in the directory unreadable.
+  A root is recognised by its name, 64 hex digits.
 
 * Argon2id turns the passphrase and salt into a master key, from which
   `crypto_kdf` derives an encryption key and a root-naming key.  The
