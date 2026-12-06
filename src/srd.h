@@ -21,6 +21,7 @@
 #define __SRD_H__ 1
 
 #include <algorithm>
+#include <array>
 #include <assert.h>
 #include <boost/algorithm/string/case_conv.hpp>
 #include <compare>
@@ -45,6 +46,21 @@ namespace srd {
 
 std::string compress(const std::string &);
 std::string decompress(const std::string &);
+
+/* ************************************************************ */
+/* Passphrases */
+
+// The EFF's large word list (wordlist.cc, generated from
+// eff_large_wordlist.txt by the Makefile).
+extern const std::array<std::string_view, 7776> eff_words;
+// About 12.9:  the bits of entropy each random word adds.
+double bits_per_word();
+
+inline constexpr int default_suggested_words = 6;
+inline constexpr int max_suggested_words = 20;
+// A passphrase of words drawn uniformly at random from eff_words,
+// separated by spaces.  Throws runtime_error if words is out of range.
+std::string suggest_passphrase(int words);
 
 /* ************************************************************ */
 /* Encryption */

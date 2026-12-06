@@ -68,6 +68,13 @@ BPO::variables_map parse_options(int argc, char *argv[]) {
           "Conceptually equivalent to -m arg, can be used with -mDd.  "
           "If more than one match, will request confirmation.")(
           "passwd,p", "Change password (no other options permitted)")(
+          "suggest-passphrase",
+          BPO::value<int>()
+              ->implicit_value(default_suggested_words)
+              ->value_name("N"),
+          "Print a passphrase of N (default 6) words chosen at random from "
+          "the EFF's word list, each adding about 12.9 bits, and quit.  "
+          "Asks for no password.  Use --suggest-passphrase=N to choose N.")(
           "create",
           "Create database.  The database is identified by a hash of the "
           "password, so --create distinguishes between creating a new "
@@ -945,6 +952,22 @@ int run(int argc, char *argv[]) {
 
   if (options.count("database-dir"))
     set_base_dir(options["database-dir"].as<string>());
+
+  if (options.count("suggest-passphrase")) {
+    const int words = options["suggest-passphrase"].as<int>();
+    try {
+      string suggestion = suggest_passphrase(words);
+      Wiper wipe_suggestion(suggestion);
+      cout << suggestion << endl;
+    } catch (const runtime_error &e) {
+      cerr << "srd:  " << e.what() << endl;
+      return 1;
+    }
+    if (verbose)
+      cerr << "About " << static_cast<int>(words * bits_per_word())
+           << " bits." << endl;
+    return 0;
+  }
 
   string passwd;
   Wiper wipe_passwd(passwd);

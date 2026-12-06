@@ -10,3 +10,5 @@ TAGS
 *.pb.cc
 *.pb.h
 *.passed
+wordlist.cc
+wordlist.cc.tmp

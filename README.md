@@ -72,6 +72,11 @@ Actions (if none, then match):
                                   to -m arg, can be used with -mDd.  If more
                                   than one match, will request confirmation.
   -p [ --passwd ]                 Change password (no other options permitted)
+  --suggest-passphrase [=N(=6)]   Print a passphrase of N (default 6) words
+                                  chosen at random from the EFF's word list,
+                                  each adding about 12.9 bits, and quit.  Asks
+                                  for no password.  Use --suggest-passphrase=N
+                                  to choose N.
   --create                        Create database.  The database is identified
                                   by a hash of the password, so --create
                                   distinguishes between creating a new database
@@ -115,7 +120,31 @@ Test options (don't use outside regression tests):
                                   password on commandline
 ````
 
+## Choosing a password
+
+Anyone who gets a copy of your database directory (from a backup, a
+sync service, a lost laptop) can try guesses at your password on their
+own machines, as many and for as long as they like.  srd makes each
+guess slow and memory-hungry (Argon2id), but a guessable password is
+still the easiest way in.
+
+`srd --suggest-passphrase` prints six words chosen at random, which
+is about 77 bits:  far beyond guessing, and easier to type than a
+string of random characters.  `--suggest-passphrase=N` gives N words,
+about 12.9 bits each (with `-v`, srd also prints the total on
+stderr).  The words come from the EFF's large word list, compiled into
+srd, so the suggestion never leaves your machine.
+
+The word list is the EFF's large word list for random passphrases
+(https://www.eff.org/dice), by the Electronic Frontier Foundation,
+used under the Creative Commons Attribution 3.0 United States licence
+(https://creativecommons.org/licenses/by/3.0/us/).  It is unchanged,
+in `src/eff_large_wordlist.txt`.
+
 ## Known issues / bugs
+
+A passphrase from `--suggest-passphrase` stays in your terminal's
+scrollback until you clear it.
 
 Several srd processes may use one database at once:  a lock in the
 database directory serializes changes to the index, so they can't

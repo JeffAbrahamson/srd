@@ -33,7 +33,9 @@ SRC = 			\
 	leaf_proxy_map.cc \
 	lock.cc		\
 	mode.cc		\
+	passphrase.cc	\
 	root.cc		\
+	wordlist.cc	\
 
 HEADER = srd.h $(PROTOBUF_H)
 
@@ -49,6 +51,7 @@ TESTS = 			\
 	leaf_proxy_test 	\
 	lock_test		\
 	mode_test 		\
+	passphrase_test		\
 	root_test 		\
 
 TEST_OBJECTS := $(TESTS:%=%.o)
@@ -83,6 +86,28 @@ $(OBJECT) main.o test_text.o $(TEST_OBJECTS) : $(PROTOBUF_H)
 # regenerate them and rebuild srd.
 .SECONDARY : $(PROTOBUF_C) $(PROTOBUF_H)
 
+# The EFF's large word list for --suggest-passphrase, compiled into
+# srd so that it can't go missing.  The file is checked in, and must
+# be exactly the EFF's:  a changed or truncated list would quietly
+# weaken every passphrase suggested from it.  Each line is a dice roll
+# and a word of lower-case letters and hyphens, which is all that may
+# reach the generated C++.
+WORDLIST = eff_large_wordlist.txt
+WORDLIST_SHA256 = addd35536511597a02fa0a9ff1e5284677b8883b83e986e43f15a3db996b903e
+
+wordlist.cc : $(WORDLIST) Makefile
+	echo "$(WORDLIST_SHA256)  $(WORDLIST)" | sha256sum --check --quiet
+	LC_ALL=C awk -F '\t' ' \
+	    BEGIN { print "// Generated from $(WORDLIST) by the Makefile.  Don\x27t edit."; \
+	            print "#include \"srd.h\""; \
+	            print "const std::array<std::string_view, 7776> srd::eff_words = {"; } \
+	    NF != 2 || $$1 !~ /^[1-6][1-6][1-6][1-6][1-6]$$/ || $$2 !~ /^[a-z]+(-[a-z]+)*$$/ { \
+	        print "$(WORDLIST):" NR ": unexpected line" > "/dev/stderr"; exit 1; } \
+	    { printf "    \"%s\",\n", $$2; n++ } \
+	    END { if (n != 7776) { print "$(WORDLIST): " n " words, not 7776" > "/dev/stderr"; exit 1; } \
+	          print "};" }' $< > $@.tmp
+	mv $@.tmp $@
+
 srd : $(HEADER) main.o $(OBJECT) Makefile
 	$(CC) -o srd main.o $(OBJECT) $(LIBS)
 
@@ -104,6 +129,7 @@ END_TO_END_TESTS =		\
 	test-large.sh		\
 	test-concurrency.sh	\
 	test-import.sh		\
+	test-passphrase.sh	\
 	test-tty.py		\
 
 # Each test leaves a .passed stamp when it succeeds, so that "make
@@ -153,7 +179,7 @@ test-sanitize :
 
 clean : clean-test
 	rm -f $(OBJECT) *.o *.dep *~ srd TAGS *_test $(PROTOBUF_C) $(PROTOBUF_H) \
-		*.passed
+		*.passed wordlist.cc wordlist.cc.tmp
 
 clean-test :
 	rm -rf srd-test-*/ test_[0-9]*\.[0-9]*

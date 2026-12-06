@@ -210,6 +210,8 @@ encryption/decryption respectively.  `header.cc` (tested by
 operations are abstracted
 in the mixin class `file.cc` (tested by `file_test.cc`), with a few
 free functions in `file_util.cc` (tested by `file_util_test.cc`).
+`passphrase.cc` (tested by `passphrase_test.cc`) suggests passphrases
+(see below).
 `mode.cc` (tested in `mode_test.cc`) isolates a bit of global state:
 verbose mode, test mode, and read-only mode.
 
@@ -222,6 +224,23 @@ rename, so reading a record needs no lock.
 
 Many of the tests require text to manipulate.  The file `test_text.cc`
 provides that text.
+
+## Passphrases
+
+`--suggest-passphrase` draws words uniformly (libsodium's
+`randombytes_uniform`, so without modulo bias) from the EFF's large
+word list:  7,776 words, so about 12.9 bits each, and 77 for the
+default six.  The list is checked in as `eff_large_wordlist.txt`, and
+the Makefile compiles it into srd (`wordlist.cc`, generated) so that
+it can't go missing at run time.  The Makefile checks the file's
+SHA-256 against the EFF's and refuses anything but 7,776 lines of
+dice roll and lower-case word:  a changed or shortened list would
+quietly weaken every suggestion, and only plain words may reach the
+generated C++.  The suggestion is built in one buffer, reserved large
+enough that it never moves, and wiped once printed; the output
+stream's buffer and the terminal's scrollback may still hold it.
+Under `-v`, srd also says on stderr how many bits the suggestion is
+worth, which depends only on N.
 
 ## Building
 
