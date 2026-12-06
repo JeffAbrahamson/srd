@@ -54,7 +54,8 @@ BPO::variables_map parse_options(int argc, char *argv[]) {
       "read-only,R", "Read-only, do not persist data")(
       "database-dir", BPO::value<string>(),
       "Name of directory to use for database instead of default")(
-      "verbose,v", "Emit debugging information");
+      "verbose,v",
+      "Emit debugging information, and say how strong the password is");
 
   BPO::options_description actions("Actions (if none, then match)");
   actions.add_options()
@@ -273,6 +274,30 @@ private:
   string &m_s;
 };
 
+/*
+  Under -v, say how hard a passphrase is to guess, and why, without
+  quoting it.  To stderr, so as not to mix with records on stdout.
+*/
+void report_strength(const string &passphrase,
+                     const string &label = "Password strength") {
+  const PassphraseStrength strength = assess_passphrase(passphrase);
+  cerr << label << ":  " << strength.verdict;
+  if (strength.shown_bits)
+    cerr << " (an estimated " << *strength.shown_bits << " bits)";
+  cerr << "." << endl;
+  for (const auto &weakness : strength.weaknesses)
+    cerr << "  Weakness:  " << weakness << "." << endl;
+  if (strength.verdict.starts_with("strong"))
+    return;
+  cerr << "  Anyone with a copy of the database can test guesses at the "
+          "password offline, so a guessable password is the easiest way "
+          "in.  Consider changing it (srd --passwd).  srd "
+          "--suggest-passphrase makes one of "
+       << default_suggested_words << " random words, about "
+       << static_cast<int>(default_suggested_words * bits_per_word())
+       << " bits." << endl;
+}
+
 string get_password(const string prompt) {
   // Prompt on stderr, so that a caller capturing stdout (e.g., to feed
   // a record to another program) gets only the records and the user
@@ -311,6 +336,8 @@ bool change_password(const string &password) {
     passwd =
         password +
         "2"; // If this line changs, will need to change pass2 in test-passwd.sh
+    if (mode(Verbose))
+      report_strength(passwd, "New password strength");
   } else {
     passwd = get_password("Enter new password:  ");
     if (passwd == password) {
@@ -323,6 +350,8 @@ bool change_password(const string &password) {
       cout << "Passwords don't match." << endl;
       return 1;
     }
+    if (mode(Verbose))
+      report_strength(passwd, "New password strength");
   }
   try {
     Root new_root = old_root.change_password(passwd);
@@ -975,6 +1004,8 @@ int run(int argc, char *argv[]) {
     passwd = options["TEST"].as<string>();
   else
     passwd = get_password();
+  if (verbose)
+    report_strength(passwd);
 
   // Do something.
   if (options.count("create") > 0)

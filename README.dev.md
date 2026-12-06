@@ -211,7 +211,7 @@ operations are abstracted
 in the mixin class `file.cc` (tested by `file_test.cc`), with a few
 free functions in `file_util.cc` (tested by `file_util_test.cc`).
 `passphrase.cc` (tested by `passphrase_test.cc`) suggests passphrases
-(see below).
+and judges their strength (see below).
 `mode.cc` (tested in `mode_test.cc`) isolates a bit of global state:
 verbose mode, test mode, and read-only mode.
 
@@ -241,6 +241,37 @@ enough that it never moves, and wiped once printed; the output
 stream's buffer and the terminal's scrollback may still hold it.
 Under `-v`, srd also says on stderr how many bits the suggestion is
 worth, which depends only on N.
+
+Under `-v`, srd also judges the password it was given (and a new one
+under `--passwd`), and reports on stderr, naming kinds of weakness but
+never quoting the password.  Strength estimates are easily fooled:
+zxcvbn doesn't know the EFF list, so it rates a passphrase of its
+words far above its worth, and every fix-up tried for that (pricing
+misspellings, digits, keyboard runs) could itself be fooled, one way
+or the other.  So srd says only what it can stand behind:
+
+- If zxcvbn's estimate is under 50 bits, the password is weak:
+  zxcvbn errs high, so its low estimates can be trusted.  The report
+  gives the estimate and zxcvbn's reasons.
+- Otherwise, if the password is nothing but list words (in any case,
+  run together or separated by spaces, hyphens, dots, underscores or
+  commas), srd splits it into the fewest it can and rates it at 12.9
+  bits a word, what each is worth if chosen at random (less if
+  chosen by hand, or repeated):  "weak" under 50 bits, "fair"
+  under 70, and otherwise "strong, if its words were chosen at
+  random".  It gives no figure or count, which would tell whoever sees
+  the report the size of the search; the verdict still narrows it.
+  (List words that zxcvbn finds weak get the first kind of report,
+  figure included, since it errs on the safe side.)
+- Anything else srd won't call strong:  it says it can't vouch for
+  it, with any reasons zxcvbn gave.
+
+Every non-strong report advises `--passwd` and `--suggest-passphrase`.
+zxcvbn, and srd in finding the list's words, copy parts of the
+password into memory that isn't wiped; core dumps are off, the
+process is short-lived, and this happens only under `-v`.  The
+thresholds are in `srd.h`:  every guess costs an attacker an
+Argon2id, but the attacker may have many machines and years.
 
 ## Building
 

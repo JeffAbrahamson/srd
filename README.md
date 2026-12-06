@@ -61,7 +61,8 @@ General options:
   -R [ --read-only ]              Read-only, do not persist data
   --database-dir arg              Name of directory to use for database instead
                                   of default
-  -v [ --verbose ]                Emit debugging information
+  -v [ --verbose ]                Emit debugging information, and say how
+                                  strong the password is
 
 Actions (if none, then match):
   -e [ --edit ]                   Edit record
@@ -135,6 +136,21 @@ about 12.9 bits each (with `-v`, srd also prints the total on
 stderr).  The words come from the EFF's large word list, compiled into
 srd, so the suggestion never leaves your machine.
 
+With `-v`, srd says how strong the password you typed is, and if it
+isn't strong, why, and that you might change it with `srd --passwd`.
+The report goes to stderr and never quotes the password.  Judging a
+password's strength is easily fooled, so srd says only what it can
+stand behind.  It calls a password weak when zxcvbn, which tends to
+overrate passwords, still finds it weak (it contains common words, a
+keyboard pattern, a date, ...).  It judges a passphrase made only of
+the list's words, in any case, run together or separated by spaces,
+hyphens, dots, underscores or commas, by how many words it has (unless
+zxcvbn already finds it weak):  three or fewer is weak, four or five
+fair, and six or more strong, if you chose them at random, as
+`--suggest-passphrase` does.  Anything else, such as list words with a
+digit or a misspelling, or a random password from a password manager,
+it says it can't vouch for.
+
 The word list is the EFF's large word list for random passphrases
 (https://www.eff.org/dice), by the Electronic Frontier Foundation,
 used under the Creative Commons Attribution 3.0 United States licence
@@ -143,7 +159,12 @@ in `src/eff_large_wordlist.txt`.
 
 ## Known issues / bugs
 
-A passphrase from `--suggest-passphrase` stays in your terminal's
+With `-v`, srd reports how strong your password is, on every run, and
+why it's weak if it is.  That report describes your password, so
+don't let stderr from `srd -v` go anywhere others can read, such as a
+log.  To judge the strength, zxcvbn and srd copy parts of the password
+into memory that srd can't wipe; that happens only under `-v`.  A
+passphrase from `--suggest-passphrase` stays in your terminal's
 scrollback until you clear it.
 
 Several srd processes may use one database at once:  a lock in the

@@ -29,6 +29,7 @@
 #include <iostream>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -61,6 +62,28 @@ inline constexpr int max_suggested_words = 20;
 // A passphrase of words drawn uniformly at random from eff_words,
 // separated by spaces.  Throws runtime_error if words is out of range.
 std::string suggest_passphrase(int words);
+
+/*
+  How far srd will vouch for a passphrase's strength, without quoting
+  it.  zxcvbn's estimate errs high, so is trusted only when it is low;
+  otherwise srd judges only a passphrase made of eff_words, by how
+  many there are, and won't vouch for anything else.
+*/
+struct PassphraseStrength {
+  // "weak", "fair", "strong, ...", or that srd can't vouch for it.
+  std::string verdict;
+  // The estimate, when it is zxcvbn's and low.  (For list words, it
+  // would say how many there are.)
+  std::optional<int> shown_bits;
+  std::vector<std::string> weaknesses;
+};
+PassphraseStrength assess_passphrase(const std::string &passphrase);
+
+// Thresholds, in bits.  Each guess costs an attacker one Argon2id, but
+// an attacker may have many machines and years, so leave a wide
+// margin.  Six suggested words give about 77 bits.
+inline constexpr double weak_passphrase_bits = 50;
+inline constexpr double strong_passphrase_bits = 70;
 
 /* ************************************************************ */
 /* Encryption */

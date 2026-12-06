@@ -94,6 +94,92 @@ int test_suggestions() {
   return errors;
 }
 
+bool has(const PassphraseStrength &s, const string &weakness) {
+  return find(s.weaknesses.begin(), s.weaknesses.end(), weakness) !=
+         s.weaknesses.end();
+}
+
+bool strong(const PassphraseStrength &s) {
+  return s.verdict.starts_with("strong");
+}
+
+int test_assessment() {
+  int errors = 0;
+  // What zxcvbn finds weak is weak, with its figure and reasons.
+  const PassphraseStrength weak = assess_passphrase("Password123!");
+  if (weak.verdict != "weak" || !weak.shown_bits || weak.weaknesses.empty()) {
+    cout << "Password123! wasn't judged weak, with reasons." << endl;
+    errors++;
+  }
+  if (!has(assess_passphrase("mju7nhy6bgt5"),
+           "it contains a keyboard pattern")) {
+    cout << "mju7nhy6bgt5 wasn't found to be a keyboard pattern." << endl;
+    errors++;
+  }
+  if (!has(assess_passphrase("zoom zoom zoom zoom zoom zoom"),
+           "it repeats characters or groups of characters")) {
+    cout << "Repeated list words weren't called repeats." << endl;
+    errors++;
+  }
+  // List words are judged by how many there are, whatever their case
+  // or separators, or run together.  (zxcvbn may find some run-together
+  // words weak, which is fine.)
+  const string six = suggest_passphrase(default_suggested_words);
+  string four = suggest_passphrase(4);
+  string run_together = four;
+  erase(run_together, ' ');
+  string shouting = four;
+  for (char &c : shouting)
+    c = ' ' == c ? '-' : toupper(c);
+  if (!strong(assess_passphrase(six))) {
+    cout << "Six suggested words weren't called strong." << endl;
+    errors++;
+  }
+  for (const string &p : {four, run_together, shouting,
+                          string("T-Shirt Yo-Yo abacus.zoom"),
+                          string("TShirtYoYoAbacusZoom")}) {
+    const PassphraseStrength s = assess_passphrase(p);
+    if (strong(s)) {
+      cout << "Four list words were called " << s.verdict << "." << endl;
+      errors++;
+    }
+  }
+  // Without a figure, which would give away how many words.
+  const PassphraseStrength fair = assess_passphrase(four);
+  if (fair.verdict != "fair" || fair.shown_bits) {
+    cout << "Four suggested words weren't fair, without a figure." << endl;
+    errors++;
+  }
+  // Nothing else is called strong:  not list words with a digit, a
+  // symbol, an odd separator, a misspelling, substitutions or a
+  // keyboard run, nor random characters.
+  string tabbed = four;
+  replace(tabbed.begin(), tabbed.end(), ' ', '\t');
+  string leet = four;
+  replace(leet.begin(), leet.end(), 'e', '3');
+  for (const string &p :
+       {four + "1", four + "!", "1" + four, tabbed, leet,
+        four.substr(0, four.size() - 1), four + " qwertyuiop",
+        string("abacus 1234567890123456 zoom"), string("IpDBgifTRN99"),
+        string("radiaton confidant fineness sandstone")}) {
+    if (strong(assess_passphrase(p))) {
+      cout << "A passphrase srd can't judge was called strong." << endl;
+      errors++;
+    }
+  }
+  if (!has(assess_passphrase("zoom2024"), "it contains a date or a year")) {
+    cout << "zoom2024 wasn't found to contain a year." << endl;
+    errors++;
+  }
+  // Nothing a weakness says quotes the passphrase.
+  const string secret = "correcthorsebatterystaple";
+  for (const auto &w : assess_passphrase(secret).weaknesses)
+    if (w.find("horse") != string::npos) {
+      cout << "A weakness quotes the passphrase." << endl;
+      errors++;
+    }
+  return errors;
+}
 }
 
 int main() {
@@ -101,6 +187,7 @@ int main() {
 
   int errors = test_word_list();
   errors += test_suggestions();
+  errors += test_assessment();
 
   if (errors)
     cout << "Errors (" << errors << ") in test!!" << endl;

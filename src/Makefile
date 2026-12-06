@@ -62,6 +62,7 @@ LIBS = 				\
 	-lcrypto++		\
 	-lprotobuf		\
 	-lsodium		\
+	-lzxcvbn		\
 
 all : srd test TAGS
 
