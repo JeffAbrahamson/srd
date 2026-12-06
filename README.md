@@ -78,6 +78,12 @@ Actions (if none, then match):
                                   each adding about 12.9 bits, and quit.  Asks
                                   for no password.  Use --suggest-passphrase=N
                                   to choose N.
+  --kdf-cost COST                 With --create in a new directory, how costly
+                                  to make each password guess (and each
+                                  unlock):  interactive (2 passes, 64 MiB),
+                                  moderate (the default, 3 passes, 256 MiB),
+                                  sensitive (4 passes, 1 GiB), or PASSES,MIB.
+                                  -v times each unlock.
   --create                        Create database.  The database is identified
                                   by a hash of the password, so --create
                                   distinguishes between creating a new database
@@ -156,6 +162,22 @@ The word list is the EFF's large word list for random passphrases
 used under the Creative Commons Attribution 3.0 United States licence
 (https://creativecommons.org/licenses/by/3.0/us/).  It is unchanged,
 in `src/eff_large_wordlist.txt`.
+
+Each guess an attacker makes costs one Argon2id hash, and so does each
+time you open the database.  By default that's 3 passes over 256 MiB
+of memory, about half a second on a recent desktop.  `--kdf-cost`,
+with `--create` in a new directory, makes it costlier (or cheaper):
+`sensitive` is 4 passes over 1 GiB, about five times as costly for
+you and for an attacker; `PASSES,MIB` sets both directly, up to 16
+passes and 4 GiB.  The cost is set for the whole directory when its
+first database is created, and every machine that opens it needs
+that much free memory.  (If creating that first database fails, for
+lack of memory, say, or because you interrupted it, the cost is set
+anyway.  To choose again, delete `srd.header` and `lock`, but only if
+the directory holds nothing else, isn't synced to another machine,
+and no other srd is running there:  a database created there with
+that header would need it.)  With `-v`, srd says how long each
+Argon2id took.
 
 ## Known issues / bugs
 

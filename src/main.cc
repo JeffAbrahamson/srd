@@ -76,6 +76,11 @@ BPO::variables_map parse_options(int argc, char *argv[]) {
           "Print a passphrase of N (default 6) words chosen at random from "
           "the EFF's word list, each adding about 12.9 bits, and quit.  "
           "Asks for no password.  Use --suggest-passphrase=N to choose N.")(
+          "kdf-cost", BPO::value<string>()->value_name("COST"),
+          "With --create in a new directory, how costly to make each "
+          "password guess (and each unlock):  interactive (2 passes, "
+          "64 MiB), moderate (the default, 3 passes, 256 MiB), sensitive "
+          "(4 passes, 1 GiB), or PASSES,MIB.  -v times each unlock.")(
           "create",
           "Create database.  The database is identified by a hash of the "
           "password, so --create distinguishes between creating a new "
@@ -996,6 +1001,19 @@ int run(int argc, char *argv[]) {
       cerr << "About " << static_cast<int>(words * bits_per_word())
            << " bits." << endl;
     return 0;
+  }
+
+  if (options.count("kdf-cost")) {
+    if (!options.count("create")) {
+      cerr << "srd:  --kdf-cost needs --create." << endl;
+      return 1;
+    }
+    try {
+      choose_kdf_cost(options["kdf-cost"].as<string>());
+    } catch (const runtime_error &e) {
+      cerr << "srd:  " << e.what() << endl;
+      return 1;
+    }
   }
 
   string passwd;

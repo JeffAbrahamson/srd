@@ -38,7 +38,13 @@ Format 2 (`header.cc` and `crypt.cc`):
   changing it changes every key derived from it, so no root can be
   found.  srd refuses costs below libsodium's "interactive" level
   (except in test mode), so a header planted before a database is
-  created can't make guessing cheap.  If the header goes missing (by
+  created can't make guessing cheap, and above 16 passes or 4 GiB, so
+  that it can't exhaust memory.  The costs are libsodium's "moderate"
+  level (3 passes, 256 MiB) unless `--kdf-cost` chooses others, within
+  the same bounds, when the header is created; since the header is
+  shared, `--kdf-cost` is refused for a directory that already has
+  one at another cost.  Under `-v`, srd times each Argon2id run, so
+  that the cost can be felt and judged.  If the header goes missing (by
   a partial sync or restore, say) while a root remains, srd says so
   and refuses to create a database:  a new header's salt could
   replace the lost one in a sync, leaving every database in the

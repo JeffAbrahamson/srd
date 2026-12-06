@@ -166,6 +166,43 @@ int test_kdf() {
 }
 
 /*
+  --kdf-cost:  named levels and PASSES,MIB are accepted within the
+  bounds a header may have, and set a new header's cost.  Run last,
+  as the choice holds for the rest of the process.
+*/
+int test_kdf_cost() {
+  int errors = 0;
+  for (const char *bad : {"", "fast", "3", "3,", ",256", "3,256,1", "3;256",
+                          "-1,256", "17,256", "3,4097", "0,256"})
+    errors += expect_throw(string("--kdf-cost ") + bad,
+                           [&] { choose_kdf_cost(bad); });
+  mode(Testing, false);
+  errors += expect_throw("--kdf-cost below the floor",
+                         [&] { choose_kdf_cost("1,8"); });
+  choose_kdf_cost("sensitive");
+  mode(Testing, true);
+  KdfParams params = new_kdf_params();
+  if (params.opslimit != 4 || params.memlimit != 1ULL << 30) {
+    cout << "--kdf-cost sensitive gave " << params.opslimit << " passes, "
+         << params.memlimit << " bytes." << endl;
+    errors++;
+  }
+  choose_kdf_cost("2,3");
+  params = new_kdf_params();
+  if (params.opslimit != 2 || params.memlimit != 3ULL << 20 ||
+      !kdf_cost_matches(params)) {
+    cout << "--kdf-cost 2,3 wasn't used." << endl;
+    errors++;
+  }
+  params.opslimit = 3;
+  if (kdf_cost_matches(params)) {
+    cout << "A different cost matched the one chosen." << endl;
+    errors++;
+  }
+  return errors;
+}
+
+/*
   Check that subkeys and keyed names are deterministic and distinct.
 */
 int test_subkeys() {
@@ -281,6 +318,7 @@ int main() {
   err_count += test_subkeys();
   err_count += count_if(messages.begin(), messages.end(), test_aead);
   err_count += test_keys();
+  err_count += test_kdf_cost();
 
   if (err_count)
     cout << "Errors (" << err_count << ") in test!!" << endl;
