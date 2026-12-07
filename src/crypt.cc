@@ -18,16 +18,11 @@
 */
 
 #include <algorithm>
-#include <charconv>
-#include <chrono>
 #include <crypto++/base64.h>
 #include <crypto++/filters.h>
 #include <crypto++/osrng.h>
 #include <crypto++/sha.h>
 #include <errno.h>
-#include <iomanip>
-#include <iostream>
-#include <optional>
 #include <sodium.h>
 #include <sstream>
 #include <stdexcept>
@@ -112,58 +107,12 @@ const unsigned char *bytes(string_view s) {
 unsigned char *bytes(string &s) {
   return reinterpret_cast<unsigned char *>(s.data());
 }
-
-// The cost chosen with --kdf-cost for a new directory, if any.
-optional<pair<uint64_t, uint64_t>> chosen_cost;
-}
-
-void srd::choose_kdf_cost(const string &cost) {
-  uint64_t ops = 0, mib = 0;
-  if ("interactive" == cost) {
-    ops = crypto_pwhash_argon2id_OPSLIMIT_INTERACTIVE;
-    mib = crypto_pwhash_argon2id_MEMLIMIT_INTERACTIVE >> 20;
-  } else if ("moderate" == cost) {
-    ops = crypto_pwhash_argon2id_OPSLIMIT_MODERATE;
-    mib = crypto_pwhash_argon2id_MEMLIMIT_MODERATE >> 20;
-  } else if ("sensitive" == cost) {
-    ops = crypto_pwhash_argon2id_OPSLIMIT_SENSITIVE;
-    mib = crypto_pwhash_argon2id_MEMLIMIT_SENSITIVE >> 20;
-  } else {
-    const char *end = cost.data() + cost.size();
-    auto [comma, ec] = from_chars(cost.data(), end, ops);
-    if (ec != errc() || comma == end || ',' != *comma ||
-        from_chars(comma + 1, end, mib) != from_chars_result{end, errc()})
-      throw(runtime_error("--kdf-cost takes interactive, moderate, "
-                          "sensitive, or PASSES,MIB."));
-  }
-  // The same bounds as for a header someone else wrote, so that srd
-  // can open what it creates.
-  const uint64_t ops_min =
-      mode(Testing) ? crypto_pwhash_argon2id_OPSLIMIT_MIN : opslimit_floor;
-  const uint64_t mem_min =
-      mode(Testing) ? crypto_pwhash_argon2id_MEMLIMIT_MIN : memlimit_floor;
-  if (ops < ops_min || ops > opslimit_ceiling || mib > (memlimit_ceiling >> 20) ||
-      (mib << 20) < mem_min)
-    throw(runtime_error(
-        "--kdf-cost must be between " + to_string(ops_min) + " and " +
-        to_string(opslimit_ceiling) + " passes, and " +
-        to_string((mem_min + (1 << 20) - 1) >> 20) + " and " +
-        to_string(memlimit_ceiling >> 20) + " MiB."));
-  chosen_cost = {ops, mib << 20};
-}
-
-bool srd::kdf_cost_matches(const KdfParams &params) {
-  return !chosen_cost || (chosen_cost->first == params.opslimit &&
-                          chosen_cost->second == params.memlimit);
 }
 
 KdfParams srd::new_kdf_params() {
   init_sodium();
   KdfParams params;
-  if (chosen_cost) {
-    params.opslimit = chosen_cost->first;
-    params.memlimit = chosen_cost->second;
-  } else if (mode(Testing)) {
+  if (mode(Testing)) {
     // The test suite creates many databases; keep that fast.
     params.opslimit = crypto_pwhash_argon2id_OPSLIMIT_MIN;
     params.memlimit = crypto_pwhash_argon2id_MEMLIMIT_MIN;
@@ -198,20 +147,10 @@ string srd::derive_master_key(const string &passphrase,
   init_sodium();
   check_kdf_params(params);
   string key(crypto_kdf_KEYBYTES, '\0');
-  const auto start = chrono::steady_clock::now();
   if (crypto_pwhash(bytes(key), key.size(), passphrase.data(),
                     passphrase.size(), bytes(params.salt), params.opslimit,
                     params.memlimit, crypto_pwhash_ALG_ARGON2ID13) != 0)
     throw(runtime_error("Password hashing failed (out of memory?)."));
-  if (mode(Verbose)) {
-    // So that the cost can be felt, and judged.
-    const chrono::duration<double> took = chrono::steady_clock::now() - start;
-    ostringstream line; // Not to leave cerr's formatting changed.
-    line << "Argon2id (" << params.opslimit << " passes, "
-         << (params.memlimit >> 20) << " MiB):  " << fixed
-         << setprecision(2) << took.count() << " s.";
-    cerr << line.str() << endl;
-  }
   return key;
 }
 

@@ -113,12 +113,6 @@ struct KdfParams {
   std::string salt;       // crypto_pwhash_SALTBYTES random bytes
 };
 
-// Use cost (--kdf-cost:  "interactive", "moderate", "sensitive" or
-// "PASSES,MIB") for a new directory's header.  Throws runtime_error if
-// it's malformed or out of bounds.
-void choose_kdf_cost(const std::string &cost);
-// Whether params have the cost chosen, if one was.
-bool kdf_cost_matches(const KdfParams &params);
 // Parameters, with a fresh random salt, for a new database.
 KdfParams new_kdf_params();
 // Throw runtime_error if params are too weak or too costly to use.

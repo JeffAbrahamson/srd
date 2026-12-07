@@ -70,15 +70,6 @@ namespace {
 const string already_exists_message(
     "a database identified by this password already exists.");
 
-// Every database in a directory shares its header, and so its cost.
-string cost_fixed_message(const KdfParams &params) {
-  return "this directory's header already sets the Argon2id cost, for "
-         "every database in it, at " +
-         to_string(params.opslimit) + " passes and " +
-         to_string(params.memlimit >> 20) +
-         " MiB; --kdf-cost applies only to a new directory.";
-}
-
 /*
   What a directory without a header holds.  Every format 2 database
   writes the header before its first file, so record files without
@@ -173,10 +164,7 @@ void Root::create_key(const string &passphrase) {
   Header header(dirname());
   const bool had_header = header.exists();
   if (had_header) {
-    const KdfParams params = header.params();
-    if (!kdf_cost_matches(params))
-      throw(runtime_error(cost_fixed_message(params)));
-    use_format2(passphrase, params);
+    use_format2(passphrase, header.params());
     if (exists())
       throw(runtime_error(already_exists_message));
   }
@@ -195,10 +183,7 @@ void Root::create_key(const string &passphrase) {
     }
     // Another srd may have created the header meanwhile, perhaps
     // along with this database.
-    const KdfParams params = header.params_or_create();
-    if (!kdf_cost_matches(params))
-      throw(runtime_error(cost_fixed_message(params)));
-    use_format2(passphrase, params);
+    use_format2(passphrase, header.params_or_create());
     if (exists())
       throw(runtime_error(already_exists_message));
   }
