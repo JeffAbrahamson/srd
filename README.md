@@ -73,6 +73,12 @@ Actions (if none, then match):
                                   to -m arg, can be used with -mDd.  If more
                                   than one match, will request confirmation.
   -p [ --passwd ]                 Change password (no other options permitted)
+  --agent                         Unlock the database and keep its key in an
+                                  agent, so that the commands that follow ask
+                                  for no password.  The agent forgets the key
+                                  after 15 minutes unused, or 4 hours in all.
+                                  Needs $XDG_RUNTIME_DIR.
+  --forget                        Tell the agent to forget the key now
   --suggest-passphrase [=N(=6)]   Print a passphrase of N (default 6) words
                                   chosen at random from the EFF's word list,
                                   each adding about 12.9 bits, and quit.  Asks
@@ -119,6 +125,7 @@ Display options:
 Test options (don't use outside regression tests):
   -T [ --TEST ] arg               Test mode, use local data directory, specify
                                   password on commandline
+
 ````
 
 ## Choosing a password
@@ -159,6 +166,25 @@ used under the Creative Commons Attribution 3.0 United States licence
 (https://creativecommons.org/licenses/by/3.0/us/).  It is unchanged,
 in `src/eff_large_wordlist.txt`.
 
+## Typing the password less often
+
+`srd --agent` asks for your password, checks it, and starts a small
+background process, the agent, that keeps the database's key.  The
+commands that follow ask for no password:  they ask the agent to
+decrypt and encrypt for them.  The agent never hands the key out.  It
+forgets the key once it has gone unused for 15 minutes, or 4 hours
+after it started, whichever comes first, and at once on
+`srd --forget` or a password change.  `--create` and `--passwd` always
+ask for the password.
+
+The agent needs `$XDG_RUNTIME_DIR`, which most Linux desktops set:  a
+directory in memory that only you can use.  Every command that uses
+the agent says so on stderr.  If you keep several databases in one
+directory, the agent serves only the one it was started for:  run
+`srd --forget` to reach another.  If the agent goes away during a
+command (it timed out while your editor was open, say), srd asks for
+the password and starts the command again, keeping your edit.
+
 ## Known issues / bugs
 
 With `-v`, srd reports how strong your password is, on every run, and
@@ -168,6 +194,18 @@ log.  To judge the strength, zxcvbn and srd copy parts of the password
 into memory that srd can't wipe; that happens only under `-v`.  A
 passphrase from `--suggest-passphrase` stays in your terminal's
 scrollback until you clear it.
+
+While the agent holds a key, any program running as you can read
+and change the database through it, without the password.  And
+whether or not you use `--agent`, every srd command looks for an
+agent first, so a program running as you could pose as one:  it
+could show srd invented records, and see records you save.  Use
+`--agent` only where you trust what runs as you, and `srd --forget`
+when you step away.  If you suspect misuse, change the password
+(`--passwd`) and check the records against a backup from before it:
+a password change carries over whatever is in the database, and
+keeps the checksum key.  A hibernation while the agent holds the key
+writes it to disk with the rest of memory.
 
 Several srd processes may use one database at once:  a lock in the
 database directory serializes changes to the index, so they can't

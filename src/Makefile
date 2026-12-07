@@ -23,6 +23,7 @@ PROTOBUF_H = $(PROTOBUF_SRC:%.proto=%.pb.h)
 
 SRC = 			\
 	$(PROTOBUF_C)	\
+	agent.cc	\
 	compress.cc	\
 	crypt.cc	\
 	file.cc		\
@@ -42,6 +43,7 @@ HEADER = srd.h $(PROTOBUF_H)
 OBJECT = $(SRC:%.cc=%.o)
 
 TESTS = 			\
+	agent_test		\
 	compress_test		\
 	crypt_test 		\
 	file_test 		\
@@ -132,6 +134,7 @@ END_TO_END_TESTS =		\
 	test-import.sh		\
 	test-passphrase.sh	\
 	test-kdf-timing.sh	\
+	test-agent.sh		\
 	test-tty.py		\
 
 # Each test leaves a .passed stamp when it succeeds, so that "make

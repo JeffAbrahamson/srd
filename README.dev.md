@@ -217,6 +217,9 @@ in the mixin class `file.cc` (tested by `file_test.cc`), with a few
 free functions in `file_util.cc` (tested by `file_util_test.cc`).
 `passphrase.cc` (tested by `passphrase_test.cc`) suggests passphrases
 and judges their strength (see below).
+`agent.cc` (tested by `agent_test.cc` and `test-agent.sh`) is the key
+agent, both its server and the `Key` that asks it (see "Key agent"
+below).
 `mode.cc` (tested in `mode_test.cc`) isolates a bit of global state:
 verbose mode, test mode, and read-only mode.
 
@@ -277,6 +280,188 @@ password into memory that isn't wiped; core dumps are off, the
 process is short-lived, and this happens only under `-v`.  The
 thresholds are in `srd.h`:  every guess costs an attacker an
 Argon2id, but the attacker may have many machines and years.
+
+## Key agent
+
+Typing a long passphrase, and waiting for Argon2id, at every command
+is what pushes people towards short passwords.  The agent lets one
+unlock serve the commands that follow, for a while.  Nothing holds a
+key unless the user asks (`srd --agent`), though every command looks
+for an agent; it changes no file format.
+
+**It never hands out the key.**  Like ssh-agent, which signs on
+request rather than giving out the private key, srd's agent keeps the
+database's encryption key and does the three things srd needs a key
+for (`Key::encrypt`, `Key::decrypt` and `Key::keyed_hash`) on request,
+and only as srd uses them:  it encrypts and decrypts only under the
+contexts `root:` with its own root's name and `leaf:` with a valid
+record file name, makes every nonce itself, and hashes only
+`"checksum"`.  `Key` becomes an interface, with a local implementation
+(today's class) and one that asks the agent; nothing else changes.
+The agent holds the encryption subkey and the root's name, never the
+passphrase or the master key, so it skips the Argon2id, and nothing
+it holds opens anything else.
+
+Someone who reaches the agent while it runs takes no key away, but
+it doesn't undo everything when it forgets.  While it runs, they can
+read and change the database, learn the checksum key (which is in
+the index), and have the agent encrypt files of their choosing, which
+they can plant in the database later.  Once it forgets, they can't
+read records written afterwards.  A `--passwd` stops them planting
+files afterwards, but carries over whatever is in the database when
+it runs, forgeries and changes included, and keeps the checksum key,
+as it always does (see README.md's known issues).  So after suspected
+misuse, change the password and check the records against a backup
+from before it.
+
+**Which database.**  The agent serves the database it was started
+for, and answers only requests carrying its directory header's digest
+(BLAKE2b of the header's bytes).  That digest is the same in every
+copy of the directory (synced, backed up), so it answers for those
+too.  Databases with different passwords in one directory share a
+header, and the agent can't tell which is meant:  it opens the one it
+holds.  So whenever srd uses the agent, it says so on stderr
+(`srd:  using the agent's key (srd --forget to type a password)`),
+and README.md says how to reach another database.
+
+Each agent has a random session ID, which it gives with the root's
+name, and every later request in the command carries it.  An agent
+that doesn't know the ID (because another has replaced it, perhaps
+for another database in the same directory) refuses, and srd falls
+back as if the agent had gone.  So one command never mixes two
+agents' keys.
+
+**Life cycle.**
+
+- `srd --agent` asks for the password as any command does, and opens
+  the database to prove it right.  Under a lock (`flock` on
+  `agent.lock`, below), it tells any running agent to forget,
+  removes a stale socket, and starts the new agent:  it forks and
+  execs srd afresh (`/proc/self/exe`, with an argument no user would
+  type), so that the agent inherits none of the parent's memory:  not
+  the passphrase, not the decrypted index.  The key, root name and
+  digest go to it over a pipe, never in arguments or the environment;
+  the agent puts them in fresh `sodium_malloc()` memory and the
+  parent wipes its copies.  The agent closes every other descriptor,
+  calls `setsid()`, points stdio at `/dev/null` and changes to `/`;
+  it disables core dumps itself, since exec makes the process
+  dumpable again.  The lock's descriptor and the pipes are
+  close-on-exec; the agent gets only the read end of one, as stdin,
+  for the hand-off, and the write end of the other, as stdout, to say
+  it is listening, and then points both at `/dev/null`.  The parent
+  returns once the agent says it is listening.
+- The agent forgets (wipes the key and exits) after 15 minutes
+  without a request for its digest, and in any case 4 hours after it
+  started, so that a loop or prompt hook running srd can't keep it
+  alive for ever.  It measures both on `CLOCK_BOOTTIME`, which, unlike
+  the monotonic clock, counts time suspended, and checks both before
+  answering any request, since its own timeouts stop during
+  suspend.
+- `srd --forget` tells it to forget at once; so does a successful
+  `--passwd`.  An agent that doesn't answer (busy, or stopped) may
+  still hold the key, and `--forget` says so.
+- Every few seconds, and before answering, the agent checks that its
+  socket's path still names its own socket (the device and inode
+  `stat()` gave just after `bind()`; `fstat()` of the socket gives
+  another), and forgets if not.  So when logging out removes
+  `$XDG_RUNTIME_DIR` (systemd does, even where user processes outlive
+  the session), or another agent replaces it, no agent lingers
+  unreachable.  An agent told to forget removes its socket before it
+  replies, while the new agent's starter holds the lock, so that it
+  can't remove the new agent's socket afterwards.
+
+**Use.**  A command that would ask for the password first asks the
+agent for the root's name, sending the header digest.  If the agent
+answers and that root exists, the command uses the agent for every
+key operation.  Otherwise it asks for the password, as without an
+agent, so an absent, stale or mismatched agent costs nothing.  If
+the agent goes away or refuses during a command (it expired while an
+editor was open, say), srd says so, asks for the password, and
+starts the command again with a key it derives itself, discarding
+everything the agent told it.  Only an edit's new text is kept:  srd
+finds the record afresh, and if its stored text is still what the
+editor was given, saves the new text.  If not (another srd changed
+it meanwhile, or something posing as the agent lied), or the record
+can't be found, srd asks before saving.  srd gives three tries at
+the password.  Whenever the edit isn't saved, srd
+leaves it in a new private temporary directory (in memory where
+possible), in the format `--import` reads, and says where, so that
+nothing typed is lost.  A listing cut short by the agent going away
+starts again too, so it may print some records twice.  If the agent
+goes away in the moment between saving a record and saving the
+index, and the edit changed what the command matched on, srd may not
+find the record, and adding the edit as new leaves two.  `--create`
+and `--passwd` never use the agent:  creating a database and changing
+its password should prove the password is known.  With the agent,
+there is no password to judge, so `-v` gives no strength report.
+
+**Where it listens.**  A Unix socket, `$XDG_RUNTIME_DIR/srd/agent`,
+beside its lock file `agent.lock`.  srd requires `$XDG_RUNTIME_DIR` to
+be absolute, not a symbolic link, owned by the user and mode 0700;
+otherwise `--agent` refuses and other commands don't look for an
+agent.  srd creates `srd/` mode 0700 and refuses it, or the socket,
+if it is a symbolic link, isn't owned by the user, or is open to
+anyone else.  Each side checks with `SO_PEERCRED` that the other runs
+as the same user, and the agent drops any connection that doesn't.
+The client also requires the agent to be running the same srd
+executable as itself:  the agent reports the device and inode of its
+`/proc/self/exe`, and the client compares them with its own.  (The
+client can't look at the agent's `/proc/<pid>/exe` itself, since srd
+is non-dumpable.)  This mainly keeps a command from talking to an
+agent from another build:  after srd is rebuilt or upgraded, a
+running agent no longer passes, and srd asks for the password.  It
+doesn't stop a process running as the user from starting srd as an
+agent with a key of its own.
+Each connection carries one request:  an operation byte, then (but
+for forgetting) the digest, then for encryption, decryption and
+hashing the session ID, a length-prefixed context, and a
+length-prefixed text of at most 64 MiB (a larger record falls back to
+the password).  Both sides set send and receive timeouts, and the
+agent allows a whole request and its reply 10 seconds, so that
+neither a stalled or trickling client nor a stopped agent can hang
+the other; a client
+that times out falls back to the password.  The agent checks its
+deadlines and its socket again once a request has arrived, before
+acting on it.
+
+**Memory.**  The agent keeps the key in `sodium_malloc()` memory,
+locked against swap (where the memory-lock limit allows), guarded,
+and `sodium_mprotect_noaccess()` except during an operation, as
+every `LocalKey` now is.  It runs non-dumpable with core dumps off, as
+every srd does.  The plaintext of records it decrypts or encrypts
+passes through its ordinary memory, which it wipes after each
+request, answered or not.
+Hibernation writes locked memory to disk too:  a hibernation while
+the agent holds the key puts it in the image.
+
+**What it changes.**  Without the agent, the key exists only while a
+srd command runs.  With it, until the agent forgets, any process
+running as the user can read and change the database without the
+password, including one in a container or sandbox that runs as the
+user and can see `$XDG_RUNTIME_DIR`.  And every srd command trusts
+whatever answers on the socket as far as the checks above go:  a
+process running as the user that gets past them could show srd
+invented records and see what is typed into it.  This holds even if
+the user never runs `--agent`, since every command asks first.  A
+process running as the user could already watch for the password
+being typed, so this widens a
+window rather than opening a new door, but it is a wider window, and
+README.md's known issues say so.  Another user, even with the same
+group, can't use the agent; root can, as it always could.  The agent
+keeps nothing on disk, so the design criteria are untouched:  it is a
+convenience on one machine, not state the database depends on.
+
+**Test mode.**  In test mode the agent's socket is `agent-test`, so
+a test command never reaches a real agent.  `test-agent.sh`, the only
+test that starts one, also points `$XDG_RUNTIME_DIR` at a private
+directory of its own, so that no other test reaches its agent.
+A test command asks the agent before using its `-T` password, so a
+test can show the agent was used by giving a wrong one.
+`SRD_TEST_AGENT_IDLE` and `SRD_TEST_AGENT_LIFE` (seconds), honoured
+only in test mode, shorten the timeouts so that they can be tested;
+they can't lengthen them.  The parent reads them and passes them, and
+whether it is in test mode, down the pipe, so the agent never reads
+its own environment.
 
 ## Building
 

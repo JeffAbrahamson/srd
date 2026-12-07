@@ -132,6 +132,24 @@ void check_headerless(const string &dir) {
 }
 
 /*
+  Open the existing database named root_name, with its key.
+*/
+Root::Root(const KeyPtr &key, const string &root_name, const string dir_name)
+    : db_key(key), modified(false), valid(true), persisted(true) {
+  dirname(dir_name);
+  check_database_dir(dirname());
+  if (!is_safe_file_name(root_name))
+    throw(logic_error("Invalid root name."));
+  basename(root_name);
+  if (!exists())
+    throw(runtime_error("Root doesn't exist."));
+  if (!is_writeable())
+    mode(ReadOnly, true);
+  load();
+  validate();
+}
+
+/*
   Find the database that passphrase names.  Set our key and name, or
   throw if there's no such database.
 */
@@ -194,14 +212,10 @@ void Root::create_key(const string &passphrase) {
   parameters, and from it the encryption key and the root's name.
 */
 void Root::use_format2(const string &passphrase, const KdfParams &params) {
-  string master_key = derive_master_key(passphrase, params);
-  string name_key = derive_subkey(master_key, RootNameSubkey);
-  string encryption_key = derive_subkey(master_key, EncryptionSubkey);
-  basename(keyed_hash(name_key, "root"));
-  db_key = make_shared<const Key>(encryption_key);
-  explicit_bzero(master_key.data(), master_key.size());
-  explicit_bzero(name_key.data(), name_key.size());
-  explicit_bzero(encryption_key.data(), encryption_key.size());
+  RootKeys keys;
+  derive_root_keys(passphrase, params, keys);
+  basename(keys.root_name);
+  db_key = make_shared<const LocalKey>(keys.encryption_key);
 }
 
 /*
@@ -293,8 +307,12 @@ Root::~Root() {
     validate();
     commit();
   } catch (const exception &e) {
-    cerr << "Error:  failed to save the index, recent changes may be lost:  "
-         << e.what() << endl;
+    // If the agent went away, the command starts again with the
+    // password, and saves the change then.
+    if (!agent_failed())
+      cerr << "Error:  failed to save the index, recent changes may be "
+              "lost:  "
+           << e.what() << endl;
   }
 }
 

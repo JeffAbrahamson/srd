@@ -31,6 +31,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <sys/types.h>
@@ -128,6 +129,22 @@ enum SubkeyId : std::uint64_t {
 };
 std::string derive_subkey(const std::string &master_key, SubkeyId id);
 
+/*
+  What a passphrase gives for one database:  the key to its files, and
+  its root's name.  Both strings are wiped on destruction.
+*/
+struct RootKeys {
+  std::string encryption_key;
+  std::string root_name;
+  RootKeys() = default;
+  ~RootKeys();
+  RootKeys(const RootKeys &) = delete;
+  RootKeys &operator=(const RootKeys &) = delete;
+};
+// Derive them from a passphrase (one Argon2id).
+void derive_root_keys(const std::string &passphrase, const KdfParams &params,
+                      RootKeys &keys);
+
 // A keyed hash (BLAKE2b) of message, as 64 hex digits:  for instance,
 // a file name that only the holder of key can compute.
 std::string keyed_hash(std::string_view key, const std::string &message);
@@ -145,39 +162,118 @@ std::string aead_decrypt(const std::string &cipher_text, std::string_view key,
                          const std::string &context);
 
 /*
-  The key to one database's files, shared by its root and leaves.
+  The key to one database's files, shared by its root and leaves:
+  either held here (LocalKey) or by the agent (AgentKey, agent.cc).
 
   The key is the encryption subkey, and the file's context (role and
   name) is authenticated.
-
-  The secret lives in memory from sodium_malloc():  locked so it
-  can't be swapped out, guarded against overruns, read-only once set,
-  and wiped when the key is destroyed.  Copies made elsewhere (the
-  passphrase as typed, intermediate hashes) are wiped by their
-  owners, but std::string offers no guarantees, so this is
-  best-effort; core dumps are disabled as well.
 */
 class Key {
 public:
-  explicit Key(std::string_view secret);
-  ~Key();
-  Key(const Key &) = delete;
-  Key &operator=(const Key &) = delete;
+  virtual ~Key() = default;
+
+  virtual std::string encrypt(const std::string &plain_text,
+                              const std::string &context) const = 0;
+  virtual std::string decrypt(const std::string &cipher_text,
+                              const std::string &context) const = 0;
+  // keyed_hash() under this key.
+  virtual std::string keyed_hash(const std::string &message) const = 0;
+};
+
+/*
+  A key held in this process.
+
+  The secret lives in memory from sodium_malloc():  locked so it
+  can't be swapped out (where the memory-lock limit allows), guarded
+  against overruns, inaccessible except during an operation, and wiped
+  when the key is destroyed.  Copies made elsewhere (the passphrase as
+  typed, intermediate hashes) are wiped by their owners, but
+  std::string offers no guarantees, so this is best-effort; core dumps
+  are disabled as well.
+*/
+class LocalKey : public Key {
+public:
+  explicit LocalKey(std::string_view secret);
+  ~LocalKey() override;
+  LocalKey(const LocalKey &) = delete;
+  LocalKey &operator=(const LocalKey &) = delete;
 
   std::string encrypt(const std::string &plain_text,
-                      const std::string &context) const;
+                      const std::string &context) const override;
   std::string decrypt(const std::string &cipher_text,
-                      const std::string &context) const;
-  // keyed_hash() under this key.
-  std::string keyed_hash(const std::string &message) const;
+                      const std::string &context) const override;
+  std::string keyed_hash(const std::string &message) const override;
 
 private:
+  // Makes the secret readable while it lives.
+  class Access {
+  public:
+    explicit Access(const LocalKey &key);
+    ~Access();
+    Access(const Access &) = delete;
+    Access &operator=(const Access &) = delete;
+
+  private:
+    const LocalKey &m_key;
+  };
+
   std::string_view secret() const;
 
   unsigned char *m_secret;
   const size_t m_size;
 };
 typedef std::shared_ptr<const Key> KeyPtr;
+
+/* ************************************************************ */
+/* Agent */
+
+/*
+  The key agent (agent.cc; "Key agent" in README.dev.md):  a process
+  that keeps one database's key and does Key's operations for other
+  srd commands, never handing the key out.
+*/
+
+// Thrown when the agent fails during a command, which is also
+// remembered, so that the command can start again with the password.
+class AgentGone : public std::runtime_error {
+public:
+  using std::runtime_error::runtime_error;
+};
+bool agent_failed();
+void clear_agent_failure();
+
+struct AgentSession {
+  KeyPtr key;
+  std::string root_name;
+};
+// The agent's key for the database in dir, if an agent holds it, it
+// is from this build, and the root exists.
+std::optional<AgentSession> agent_session(const std::string &dir);
+// Start an agent holding the key passphrase gives for the database in
+// dir, replacing any running agent.  Throws if the password doesn't
+// open a database.
+void start_agent(const std::string &dir, const std::string &passphrase);
+// Tell any running agent to forget.  An agent that doesn't answer (it
+// is busy, or stopped) may still hold the key.
+enum class ForgetResult { NoAgent, Forgotten, NoAnswer };
+ForgetResult forget_agent();
+
+// srd runs as the agent when this is its only argument.
+inline const std::string agent_serve_argument = "--srd-agent-serve";
+int serve_agent();
+
+inline constexpr std::uint64_t agent_idle_seconds = 15 * 60;
+inline constexpr std::uint64_t agent_life_seconds = 4 * 60 * 60;
+
+// The private directory for the agent's socket ($XDG_RUNTIME_DIR/srd),
+// creating it if create, or "" if there is none fit to use.
+std::string agent_dir(bool create);
+// Whether the agent may encrypt or decrypt under context.
+bool agent_context_ok(const std::string &context,
+                      const std::string &root_name);
+// A test's timeout, no longer than limit, and at least a second.
+std::uint64_t clamp_agent_seconds(std::uint64_t requested,
+                                  std::uint64_t limit);
 
 /* ************************************************************ */
 /* mode */
@@ -587,6 +683,10 @@ class Root : public File, public LeafProxyMap {
 public:
   Root(const std::string &passphrase, const std::string path = std::string(),
        const bool create = false);
+  // Open an existing database whose key is already known (the
+  // agent's), by its root's name.
+  Root(const KeyPtr &key, const std::string &root_name,
+       const std::string path = std::string());
   virtual ~Root();
 
   // A leaf (or leaf proxy) contains a key and payload.

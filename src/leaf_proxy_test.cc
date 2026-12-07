@@ -40,7 +40,7 @@ int test_leaf_proxy(string);
 int test_leaf_proxy(const string message) {
   // Arbitrary assignments
   string key = message_digest(message);
-  KeyPtr db_key = make_shared<const Key>(derive_subkey(
+  KeyPtr db_key = make_shared<const LocalKey>(derive_subkey(
       derive_master_key(message, new_kdf_params()), EncryptionSubkey));
 
   string base_name, dir_name, full_path;

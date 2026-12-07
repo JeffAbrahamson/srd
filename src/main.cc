@@ -25,6 +25,7 @@
 #include <memory>
 #include <ranges>
 #include <set>
+#include <sstream>
 #include <signal.h>
 #include <stdexcept>
 #include <stdio.h>
@@ -47,6 +48,10 @@ class help_exception : public exception {};
 
 namespace {
 string get_password(const string prompt = "Password:  ");
+struct Credentials;
+int dispatch(const BPO::variables_map &options, const Credentials &creds);
+int restart_with_password(const BPO::variables_map &options,
+                          Credentials &creds);
 
 BPO::variables_map parse_options(int argc, char *argv[]) {
   BPO::options_description general("General options");
@@ -69,6 +74,12 @@ BPO::variables_map parse_options(int argc, char *argv[]) {
           "Conceptually equivalent to -m arg, can be used with -mDd.  "
           "If more than one match, will request confirmation.")(
           "passwd,p", "Change password (no other options permitted)")(
+          "agent",
+          "Unlock the database and keep its key in an agent, so that the "
+          "commands that follow ask for no password.  The agent forgets "
+          "the key after 15 minutes unused, or 4 hours in all.  Needs "
+          "$XDG_RUNTIME_DIR.")(
+          "forget", "Tell the agent to forget the key now")(
           "suggest-passphrase",
           BPO::value<int>()
               ->implicit_value(default_suggested_words)
@@ -275,6 +286,52 @@ private:
 };
 
 /*
+  What opens the database:  the agent's key, or else a passphrase.
+*/
+struct Credentials {
+  optional<AgentSession> agent;
+  string passphrase;
+};
+
+Root open_root(const Credentials &creds) {
+  if (creds.agent)
+    return Root(creds.agent->key, creds.agent->root_name, "");
+  return Root(creds.passphrase, "");
+}
+
+/*
+  An edit, or a new record, that the agent went away before srd could
+  save:  kept so that starting again with the password doesn't lose
+  it.
+*/
+struct PendingEdit {
+  bool is_new;
+  string old_key, old_payload, new_key, new_payload;
+};
+optional<PendingEdit> pending_edit;
+
+/*
+  Put the pending edit where the user can find it, in the format
+  --import reads, in a private directory (in memory where possible),
+  and say where.
+*/
+void keep_pending_edit();
+
+/*
+  Ask whether to go on with the pending edit.  If not, keep it.
+*/
+bool confirm_pending(const string &question) {
+  cout << question << "  (yes/no)  " << flush;
+  string response;
+  cin >> response;
+  if ("y" == response || "Y" == response || "yes" == response ||
+      "YES" == response || "Yes" == response)
+    return true;
+  keep_pending_edit();
+  return false;
+}
+
+/*
   Under -v, say how hard a passphrase is to guess, and why, without
   quoting it.  To stderr, so as not to mix with records on stdout.
 */
@@ -359,6 +416,8 @@ bool change_password(const string &password) {
     cerr << "Failed to change password:  " << e.what() << endl;
     return 1;
   }
+  // The agent's key no longer names a database.
+  forget_agent();
   return 0;
 }
 
@@ -489,7 +548,7 @@ unique_ptr<StringMatcher> string_matcher(const bool case_sensitive) {
   return make_unique<UpperStringMatcher>();
 }
 
-void do_edit(const string &password, const vector_string &match_key,
+void do_edit(const Credentials &creds, const vector_string &match_key,
              const vector_string &match_payload, const vector_string &match_or,
              const bool match_exact, const bool disjunction,
              const StringMatcher &in_matcher) {
@@ -497,7 +556,7 @@ void do_edit(const string &password, const vector_string &match_key,
     cerr << "Database is read-only.  Edit not permitted." << endl;
     return;
   }
-  Root root(password, "");
+  Root root = open_root(creds);
   if (mode(ReadOnly)) {
     // Maybe instantiating the root discovered
     // that we don't have write permission.
@@ -514,6 +573,16 @@ void do_edit(const string &password, const vector_string &match_key,
   LeafProxyMap lpm =
       get_leaf_proxy_map(root, match_key, match_payload, match_or, match_exact,
                          disjunction, in_matcher);
+  if (pending_edit && !pending_edit->is_new && 1 != lpm.size()) {
+    // Starting again with the password, and the record is gone.
+    if (confirm_pending(string(lpm.empty() ? "The record you edited can no "
+                                             "longer be found."
+                                           : "Several records now match.") +
+                        "  Add your version as a new record?"))
+      root.add_leaf(pending_edit->new_key, pending_edit->new_payload);
+    pending_edit.reset();
+    return;
+  }
   if (0 == lpm.size()) {
     cout << "No record matches." << endl;
     return;
@@ -523,9 +592,30 @@ void do_edit(const string &password, const vector_string &match_key,
     LeafProxy lp = lpm.begin()->second;
     string key = lp.key();
     string payload = lp.payload();
-    if (!user_edit(key, payload))
-      return;
+    if (pending_edit && !pending_edit->is_new) {
+      // Starting again with the password:  save the edit only if the
+      // record is still what the editor was given, or the user agrees.
+      // (Its stored text may already be the new text, if the agent
+      // went away between saving the record and saving the index.)
+      if ((key != pending_edit->old_key ||
+           (payload != pending_edit->old_payload &&
+            payload != pending_edit->new_payload)) &&
+          !confirm_pending("The record changed after you opened it, or "
+                           "the agent misreported it.  Save your version "
+                           "over it?"))
+        return;
+      key = pending_edit->new_key;
+      payload = pending_edit->new_payload;
+    } else {
+      const PendingEdit before{false, key, payload, "", ""};
+      if (!user_edit(key, payload))
+        return;
+      pending_edit = before;
+      pending_edit->new_key = key;
+      pending_edit->new_payload = payload;
+    }
     root.set_leaf(proxy_key, key, payload);
+    pending_edit.reset();
     return;
   }
 
@@ -569,10 +659,18 @@ LeafProxyMap get_leaf_proxy_map(Root &root, const vector_string &match_key,
   User interaction to add a new leaf to the root.
 */
 void user_add(Root &root) {
+  if (pending_edit && pending_edit->is_new) {
+    root.add_leaf(pending_edit->new_key, pending_edit->new_payload);
+    pending_edit.reset();
+    return;
+  }
   string key;
   string payload;
-  if (user_edit(key, payload))
-    root.add_leaf(key, payload);
+  if (!user_edit(key, payload))
+    return;
+  pending_edit = PendingEdit{true, "", "", key, payload};
+  root.add_leaf(key, payload);
+  pending_edit.reset();
 }
 
 /*
@@ -613,6 +711,8 @@ public:
                         strerror(error)));
   }
   ~PrivateTempDir() {
+    if (m_keep)
+      return;
     std::error_code ec;
     std::filesystem::remove_all(m_path, ec);
     if (ec)
@@ -622,10 +722,35 @@ public:
   PrivateTempDir &operator=(const PrivateTempDir &) = delete;
 
   const string &path() const { return m_path; }
+  // Leave the directory and its contents in place.
+  void keep() { m_keep = true; }
 
 private:
   string m_path;
+  bool m_keep = false;
 };
+
+void keep_pending_edit() {
+  if (!pending_edit)
+    return;
+  string text = "[" + pending_edit->new_key + "]\n";
+  istringstream lines(pending_edit->new_payload);
+  string line;
+  while (getline(lines, line))
+    text += (line.empty() ? "" : "  ") + line + "\n";
+  try {
+    PrivateTempDir dir;
+    const string filename = dir.path() + "/record";
+    file_create_private(filename, text);
+    dir.keep();
+    cerr << "Your edit is in " << filename
+         << ", which srd --import reads.  Delete it when done." << endl;
+  } catch (const exception &e) {
+    cerr << "Failed to keep your edit:  " << e.what() << endl;
+  }
+  explicit_bzero(text.data(), text.size());
+  pending_edit.reset();
+}
 
 /*
   Keep srd alive while the editor runs, so that we always get to
@@ -774,7 +899,7 @@ vector<pair<string, string>> import_read_file(const string filename);
   Query the user to confirm correct parsing.
   Commit the change on user confirmation.
 */
-bool do_import(const string &password, const string &filename) {
+bool do_import(const Credentials &creds, const string &filename) {
   vector<pair<string, string>> incoming = import_read_file(filename);
   if (0 == incoming.size()) {
     cout << "Import abandonned." << endl;
@@ -783,7 +908,7 @@ bool do_import(const string &password, const string &filename) {
 
   // Point out keys that will end up on more than one record.  Import
   // never replaces a record.
-  Root root(password, "");
+  Root root = open_root(creds);
   const auto existing_keys =
       root | views::values |
       views::transform([](const LeafProxy &lp) { return lp.key(); }) |
@@ -895,19 +1020,23 @@ bool do_create(const string &password) {
   Instantiate the root and force validation.
   Return zero if all is well, non-zero otherwise.
 */
-bool do_validate(const string &password) {
+bool do_validate(const Credentials &creds) {
   // Catch std::exception, not just runtime_error:  corrupt data can
   // surface as other types (bzip2 integrity errors are domain_error).
   try {
-    Root root(password, "");
+    Root root = open_root(creds);
     try {
       root.validate(true);
     } catch (const exception &e) {
+      if (agent_failed())
+        throw; // To start again with the password.
       cout << "Validation failed: forced validation failed." << endl;
       cout << e.what() << endl;
       return 1;
     }
   } catch (const exception &e) {
+    if (agent_failed())
+      throw;
     cout << "Validation failed:  root did not instantiate." << endl;
     cout << e.what() << endl;
     return 1;
@@ -919,17 +1048,21 @@ bool do_validate(const string &password) {
   Instantiate the root and print a checksum of all records.
   Return zero if all is well, non-zero otherwise.
 */
-bool do_checksum(const string &password) {
+bool do_checksum(const Credentials &creds) {
   try {
-    Root root(password, "");
+    Root root = open_root(creds);
     try {
       root.checksum();
     } catch (const exception &e) {
+      if (agent_failed())
+        throw; // To start again with the password.
       cout << "Failed to compute checksum." << endl;
       cout << e.what() << endl;
       return 1;
     }
   } catch (const exception &e) {
+    if (agent_failed())
+      throw;
     cout << "Checksum failed:  root did not instantiate." << endl;
     cout << e.what() << endl;
     return 1;
@@ -976,8 +1109,6 @@ int run(int argc, char *argv[]) {
 
   bool is_test = options.count("TEST") > 0;
   mode(Testing, is_test);
-  bool match_case_sensitive = (options.count("ignore-case") == 0);
-  bool disjunction = (options.count("disjunction") > 0);
 
   if (options.count("database-dir"))
     set_base_dir(options["database-dir"].as<string>());
@@ -998,31 +1129,98 @@ int run(int argc, char *argv[]) {
     return 0;
   }
 
-  string passwd;
-  Wiper wipe_passwd(passwd);
-  if (is_test)
-    passwd = options["TEST"].as<string>();
-  else
-    passwd = get_password();
-  if (verbose)
-    report_strength(passwd);
+  if (options.count("forget")) {
+    switch (forget_agent()) {
+    case ForgetResult::Forgotten:
+      cerr << "The agent has forgotten the key." << endl;
+      return 0;
+    case ForgetResult::NoAgent:
+      cerr << "No agent was running." << endl;
+      return 0;
+    case ForgetResult::NoAnswer:
+      break;
+    }
+    cerr << "The agent didn't answer.  It may still hold the key until "
+            "it is free, or times out."
+         << endl;
+    return 1;
+  }
 
-  // Do something.
+  // Creating a database, and changing its password, should prove that
+  // the password is known.
+  const bool agent_allowed = !options.count("create") &&
+                             !options.count("passwd") &&
+                             !options.count("agent");
+  Credentials creds;
+  Wiper wipe_passwd(creds.passphrase);
+  if (agent_allowed) {
+    try {
+      creds.agent = agent_session("");
+    } catch (const exception &) {
+      // As if there were no agent:  the password path says what's wrong.
+    }
+  }
+  if (creds.agent) {
+    // Every time, since it may not be the database the user means.
+    cerr << "srd:  using the agent's key (srd --forget to type a password)"
+         << endl;
+  } else {
+    if (is_test)
+      creds.passphrase = options["TEST"].as<string>();
+    else
+      creds.passphrase = get_password();
+    if (verbose)
+      report_strength(creds.passphrase);
+  }
+
+  if (options.count("agent")) {
+    try {
+      start_agent("", creds.passphrase);
+    } catch (const exception &e) {
+      cerr << "srd:  " << e.what() << endl;
+      return 1;
+    }
+    cerr << "The agent holds the key until it has gone unused for 15 "
+            "minutes, or for 4 hours in all.  srd --forget drops it."
+         << endl;
+    return 0;
+  }
+
+  int ret = 0;
+  try {
+    ret = dispatch(options, creds);
+  } catch (const exception &) {
+    if (!agent_failed())
+      throw;
+  }
+  if (!agent_failed())
+    return ret;
+  return restart_with_password(options, creds);
+}
+
+/*
+  Carry out the command, with the agent's key or a password.
+*/
+int dispatch(const BPO::variables_map &options, const Credentials &creds) {
+  const bool verbose = mode(Verbose);
+  const bool match_case_sensitive = (options.count("ignore-case") == 0);
+  const bool disjunction = (options.count("disjunction") > 0);
+
   if (options.count("create") > 0)
-    if (do_create(passwd))
+    if (do_create(creds.passphrase))
       return 1; // Password mismatch.
 
   if (options.count("validate") > 0)
-    return (do_validate(passwd));
+    return (do_validate(creds));
 
   if (options.count("checksum") > 0)
-    return (do_checksum(passwd));
+    return (do_checksum(creds));
 
   if (options.count("passwd"))
-    return change_password(passwd);
+    return change_password(creds.passphrase);
   if (options.count("import")) {
     string filename = options["import"].as<string>();
-    do_import(passwd, filename);
+    do_import(creds, filename);
     return 0;
   }
 
@@ -1063,14 +1261,14 @@ int run(int argc, char *argv[]) {
     cout << "match-exact=" << match_exact << endl;
 
   if (options.count("edit")) {
-    do_edit(passwd, match_key, match_data, match_or, match_exact, disjunction,
+    do_edit(creds, match_key, match_data, match_or, match_exact, disjunction,
             *string_matcher(match_case_sensitive));
     return 0;
   }
 
   LeafVisitor *lv;
 
-  Root root(passwd, "");
+  Root root = open_root(creds);
   if (options.count("delete")) {
     match_exact = true;
     lv = new LeafDeleteVisitor(root);
@@ -1090,11 +1288,57 @@ int run(int argc, char *argv[]) {
   delete lv;
   return 0;
 }
+
+/*
+  The agent went away during the command:  start it again with the
+  password, keeping any edit not yet saved.
+*/
+int restart_with_password(const BPO::variables_map &options,
+                          Credentials &creds) {
+  cerr << "srd:  the agent went away; starting again with your password."
+       << endl;
+  clear_agent_failure();
+  creds.agent.reset();
+  try {
+    if (mode(Testing)) {
+      creds.passphrase = options["TEST"].as<string>();
+    } else {
+      for (int tries = 0; tries < 3 && !creds.agent; tries++) {
+        explicit_bzero(creds.passphrase.data(), creds.passphrase.size());
+        creds.passphrase = get_password();
+        try {
+          // Keep the key, so as not to derive it again.
+          RootKeys keys;
+          derive_root_keys(creds.passphrase, Header("").params(), keys);
+          KeyPtr key = make_shared<const LocalKey>(keys.encryption_key);
+          Root probe(key, keys.root_name, "");
+          creds.agent = AgentSession{key, keys.root_name};
+        } catch (const exception &e) {
+          cerr << e.what() << endl;
+        }
+      }
+      if (!creds.agent) {
+        keep_pending_edit();
+        return 1;
+      }
+    }
+    const int ret = dispatch(options, creds);
+    // An edit the command couldn't save (the database turned out
+    // read-only, say).
+    keep_pending_edit();
+    return ret;
+  } catch (...) {
+    keep_pending_edit();
+    throw;
+  }
+}
 }
 
 int main(int argc, char *argv[]) {
   GOOGLE_PROTOBUF_VERIFY_VERSION;
   disable_core_dumps();
+  if (2 == argc && agent_serve_argument == argv[1])
+    return serve_agent();
   int ret;
   try {
     ret = run(argc, argv);

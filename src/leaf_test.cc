@@ -116,7 +116,7 @@ int test_leaf_with(const string message, const KeyPtr &db_key) {
 }
 
 int test_leaf(const string message) {
-  KeyPtr db_key = make_shared<const Key>(derive_subkey(
+  KeyPtr db_key = make_shared<const LocalKey>(derive_subkey(
       derive_master_key(message, new_kdf_params()), EncryptionSubkey));
   return test_leaf_with(message, db_key);
 }

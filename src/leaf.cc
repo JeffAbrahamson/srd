@@ -84,8 +84,12 @@ Leaf::~Leaf() {
   try {
     commit();
   } catch (const exception &e) {
-    cerr << "Error:  failed to save a record, recent changes may be lost:  "
-         << e.what() << endl;
+    // If the agent went away, the command starts again with the
+    // password, and saves the change then.
+    if (!agent_failed())
+      cerr << "Error:  failed to save a record, recent changes may be "
+              "lost:  "
+           << e.what() << endl;
   }
 }
 

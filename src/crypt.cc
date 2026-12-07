@@ -171,6 +171,21 @@ string srd::derive_master_key(const string &passphrase,
   return key;
 }
 
+RootKeys::~RootKeys() {
+  sodium_memzero(encryption_key.data(), encryption_key.size());
+  sodium_memzero(root_name.data(), root_name.size());
+}
+
+void srd::derive_root_keys(const string &passphrase, const KdfParams &params,
+                           RootKeys &keys) {
+  string master_key = derive_master_key(passphrase, params);
+  string name_key = derive_subkey(master_key, RootNameSubkey);
+  keys.encryption_key = derive_subkey(master_key, EncryptionSubkey);
+  keys.root_name = keyed_hash(name_key, "root");
+  sodium_memzero(master_key.data(), master_key.size());
+  sodium_memzero(name_key.data(), name_key.size());
+}
+
 string srd::derive_subkey(const string &master_key, SubkeyId id) {
   init_sodium();
   if (master_key.size() != crypto_kdf_KEYBYTES)
@@ -250,7 +265,8 @@ string srd::aead_decrypt(const string &cipher_text, string_view key,
 /* ************************************************************ */
 /* Keys */
 
-Key::Key(string_view secret) : m_secret(nullptr), m_size(secret.size()) {
+LocalKey::LocalKey(string_view secret)
+    : m_secret(nullptr), m_size(secret.size()) {
   init_sodium();
   if (secret.empty())
     throw(logic_error("Empty key."));
@@ -258,31 +274,45 @@ Key::Key(string_view secret) : m_secret(nullptr), m_size(secret.size()) {
   if (!m_secret)
     throw(runtime_error("Failed to allocate protected memory for a key."));
   memcpy(m_secret, secret.data(), m_size);
-  sodium_mprotect_readonly(m_secret);
+  sodium_mprotect_noaccess(m_secret);
 }
 
-// sodium_free() wipes the memory before releasing it.
-Key::~Key() { sodium_free(m_secret); }
+// sodium_free() makes the memory writable, and wipes it, before
+// releasing it.
+LocalKey::~LocalKey() { sodium_free(m_secret); }
 
-string_view Key::secret() const {
+LocalKey::Access::Access(const LocalKey &key) : m_key(key) {
+  sodium_mprotect_readonly(m_key.m_secret);
+}
+
+LocalKey::Access::~Access() { sodium_mprotect_noaccess(m_key.m_secret); }
+
+string_view LocalKey::secret() const {
   return string_view(reinterpret_cast<const char *>(m_secret), m_size);
 }
 
-string Key::keyed_hash(const string &message) const {
+string LocalKey::keyed_hash(const string &message) const {
   // Roots written before checksum keys existed derive theirs with
   // this, so changing it would change their checksums.
   unsigned char key[32];
-  crypto_generichash(key, sizeof(key), m_secret, m_size, nullptr, 0);
+  {
+    Access access(*this);
+    crypto_generichash(key, sizeof(key), m_secret, m_size, nullptr, 0);
+  }
   string hash = srd::keyed_hash(
       string_view(reinterpret_cast<const char *>(key), sizeof(key)), message);
   sodium_memzero(key, sizeof(key));
   return hash;
 }
 
-string Key::encrypt(const string &plain_text, const string &context) const {
+string LocalKey::encrypt(const string &plain_text,
+                         const string &context) const {
+  Access access(*this);
   return aead_encrypt(plain_text, secret(), context);
 }
 
-string Key::decrypt(const string &cipher_text, const string &context) const {
+string LocalKey::decrypt(const string &cipher_text,
+                         const string &context) const {
+  Access access(*this);
   return aead_decrypt(cipher_text, secret(), context);
 }

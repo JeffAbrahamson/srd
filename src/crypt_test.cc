@@ -251,14 +251,14 @@ int test_keys() {
   const string message("The murmuring pines and the hemlocks");
   string secret = derive_subkey(derive_master_key("pw", new_kdf_params()),
                                 EncryptionSubkey);
-  Key key(secret);
+  LocalKey key(secret);
   if (aead_decrypt(key.encrypt(message, "c"), secret, "c") != message ||
       key.decrypt(aead_encrypt(message, secret, "c"), "c") != message) {
     cout << "Key doesn't match aead_encrypt()." << endl;
     errors++;
   }
   try {
-    Key empty("");
+    LocalKey empty("");
     cout << "Made an empty key." << endl;
     errors++;
   } catch (const logic_error &) {
