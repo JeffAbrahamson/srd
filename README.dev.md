@@ -38,7 +38,12 @@ Format 2 (`header.cc` and `crypt.cc`):
   changing it changes every key derived from it, so no root can be
   found.  srd refuses costs below libsodium's "interactive" level
   (except in test mode), so a header planted before a database is
-  created can't make guessing cheap.  If the header goes missing (by
+  created can't make guessing cheap.  The costs are libsodium's
+  "moderate" level (3 passes, 256 MiB, about half a second on a recent
+  machine), and aren't configurable:  a higher cost is paid at every
+  unlock and buys only a few bits (2 to 4 for "sensitive", at about
+  five times the work), where one more random word buys 12.9.  Under
+  `-v`, srd times each Argon2id run.  If the header goes missing (by
   a partial sync or restore, say) while a root remains, srd says so
   and refuses to create a database:  a new header's salt could
   replace the lost one in a sync, leaving every database in the

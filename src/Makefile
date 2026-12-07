@@ -131,6 +131,7 @@ END_TO_END_TESTS =		\
 	test-concurrency.sh	\
 	test-import.sh		\
 	test-passphrase.sh	\
+	test-kdf-timing.sh	\
 	test-tty.py		\
 
 # Each test leaves a .passed stamp when it succeeds, so that "make

@@ -18,11 +18,14 @@
 */
 
 #include <algorithm>
+#include <chrono>
 #include <crypto++/base64.h>
 #include <crypto++/filters.h>
 #include <crypto++/osrng.h>
 #include <crypto++/sha.h>
 #include <errno.h>
+#include <iomanip>
+#include <iostream>
 #include <sodium.h>
 #include <sstream>
 #include <stdexcept>
@@ -147,10 +150,24 @@ string srd::derive_master_key(const string &passphrase,
   init_sodium();
   check_kdf_params(params);
   string key(crypto_kdf_KEYBYTES, '\0');
+  const auto start = chrono::steady_clock::now();
   if (crypto_pwhash(bytes(key), key.size(), passphrase.data(),
                     passphrase.size(), bytes(params.salt), params.opslimit,
                     params.memlimit, crypto_pwhash_ALG_ARGON2ID13) != 0)
     throw(runtime_error("Password hashing failed (out of memory?)."));
+  if (mode(Verbose)) {
+    // So that the cost of each unlock, which is also the cost of each
+    // guess, can be seen.
+    const chrono::duration<double> took = chrono::steady_clock::now() - start;
+    const bool whole_mib = 0 == params.memlimit % (1 << 20);
+    ostringstream line; // Not to leave cerr's formatting changed.
+    line << "Argon2id (" << params.opslimit
+         << (1 == params.opslimit ? " pass, " : " passes, ")
+         << (whole_mib ? params.memlimit >> 20 : params.memlimit >> 10)
+         << (whole_mib ? " MiB):  " : " KiB):  ") << fixed << setprecision(2)
+         << took.count() << " s.";
+    cerr << line.str() << endl;
+  }
   return key;
 }
 

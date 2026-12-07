@@ -127,7 +127,9 @@ Anyone who gets a copy of your database directory (from a backup, a
 sync service, a lost laptop) can try guesses at your password on their
 own machines, as many and for as long as they like.  srd makes each
 guess slow and memory-hungry (Argon2id), but a guessable password is
-still the easiest way in.
+still the easiest way in.  (`srd -v` shows how long that takes at
+each unlock.  Each guess costs an attacker the same work, though they
+can run many at once.)
 
 `srd --suggest-passphrase` prints six words chosen at random, which
 is about 77 bits:  far beyond guessing, and easier to type than a
